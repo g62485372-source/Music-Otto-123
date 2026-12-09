@@ -11,9 +11,11 @@
 
 <!-- Экран подключения -->
 <section id="connect" class="screen">
+  <div class="glow-bg"></div>
   <div class="card">
+    <div class="logo">♪</div>
     <h1>Music Otto</h1>
-    <p class="muted">Открой приложение на телефоне и нажми «Запустить». Телефон и ПК должны быть в одной Wi‑Fi сети.</p>
+    <p class="muted">Открой приложение на телефоне и нажми «Запустить». Телефон и ПК должны быть в одной сети.</p>
 
     <h2>Найденные телефоны</h2>
     <div id="phones" class="phones"><span class="muted">Ищу…</span></div>
@@ -24,7 +26,7 @@
         <input id="host" placeholder="192.168.1.5:8765" autocomplete="off" spellcheck="false">
       </label>
       <label>Код с экрана телефона
-        <input id="key" placeholder="123456" inputmode="numeric" maxlength="6" autocomplete="off">
+        <input id="key" placeholder="••••••" inputmode="numeric" maxlength="6" autocomplete="off">
       </label>
       <button id="connectBtn" class="primary">Подключиться</button>
       <div id="connectMsg" class="msg"></div>
@@ -34,46 +36,77 @@
 
 <!-- Экран плеера -->
 <section id="player" class="screen hidden">
-  <header>
-    <div class="brand">Music Otto</div>
-    <input id="search" type="search" placeholder="Поиск по названию, исполнителю, альбому" autocomplete="off">
-    <span id="count" class="muted"></span>
-    <button id="refreshBtn" class="ghost" title="Обновить список с телефона">Обновить</button>
-    <button id="disconnectBtn" class="ghost" title="Отключиться">Выйти</button>
-  </header>
-
-  <main id="list"></main>
-  <div id="empty" class="empty hidden">Ничего не найдено</div>
-
-  <footer>
-    <div class="now">
-      <img id="cover" alt="" class="cover">
-      <div class="meta">
-        <div id="nowTitle" class="title">Ничего не играет</div>
-        <div id="nowArtist" class="artist"></div>
+  <div class="app">
+    <header class="top">
+      <div class="brand"><span class="brand-dot">♪</span>Music Otto</div>
+      <div class="searchbox">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm9 16-4-4"/></svg>
+        <input id="search" type="search" placeholder="Поиск по названию, исполнителю, альбому" autocomplete="off">
       </div>
+      <span id="count" class="muted count"></span>
+      <div id="connState" class="pill ok"><i></i><span>Подключено</span></div>
+      <button id="refreshBtn" class="ghost" title="Подтянуть новые песни с телефона">Обновить</button>
+      <button id="disconnectBtn" class="ghost" title="Отключиться">Выйти</button>
+    </header>
+
+    <div class="body">
+      <main id="list"></main>
+      <div id="empty" class="empty hidden">Ничего не найдено</div>
+
+      <aside class="side">
+        <div class="side-glow" id="sideGlow"></div>
+        <div class="side-art">
+          <div class="art-ph">♪</div>
+          <img id="sideCover" alt="">
+        </div>
+        <div class="side-title" id="sideTitle">Выбери песню</div>
+        <div class="side-artist" id="sideArtist"></div>
+        <div class="side-album" id="sideAlbum"></div>
+      </aside>
     </div>
 
-    <div class="center">
-      <div class="controls">
-        <button id="shuffleBtn" class="icon" title="Перемешать">⇄</button>
-        <button id="prevBtn" class="icon" title="Предыдущий">⏮</button>
-        <button id="playBtn" class="icon big" title="Играть / пауза (пробел)">▶</button>
-        <button id="nextBtn" class="icon" title="Следующий">⏭</button>
-        <button id="repeatBtn" class="icon" title="Повтор">⟳</button>
+    <footer class="bar">
+      <div class="now">
+        <div class="mini-art"><div class="art-ph">♪</div><img id="cover" alt=""></div>
+        <div class="meta">
+          <div id="nowTitle" class="title">Ничего не играет</div>
+          <div id="nowArtist" class="artist"></div>
+        </div>
       </div>
-      <div class="seek">
-        <span id="cur" class="time">0:00</span>
-        <input id="seekBar" type="range" min="0" max="1000" value="0">
-        <span id="dur" class="time">0:00</span>
-      </div>
-    </div>
 
-    <div class="vol">
-      <span>🔊</span>
-      <input id="volume" type="range" min="0" max="100" value="80">
-    </div>
-  </footer>
+      <div class="center">
+        <div class="controls">
+          <button id="shuffleBtn" class="icon" title="Перемешать">
+            <svg viewBox="0 0 24 24"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button id="prevBtn" class="icon" title="Предыдущий">
+            <svg viewBox="0 0 24 24"><path d="M19 5v14L8 12zM6 5v14" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+          </button>
+          <button id="playBtn" class="icon big" title="Играть / пауза (пробел)">
+            <svg id="icoPlay" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>
+            <svg id="icoPause" viewBox="0 0 24 24" class="hidden"><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/></svg>
+          </button>
+          <button id="nextBtn" class="icon" title="Следующий">
+            <svg viewBox="0 0 24 24"><path d="M5 5v14l11-7zM18 5v14" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+          </button>
+          <button id="repeatBtn" class="icon" title="Повтор">
+            <svg viewBox="0 0 24 24"><path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <b id="repeatOne" class="hidden">1</b>
+          </button>
+        </div>
+        <div class="seek">
+          <span id="cur" class="time">0:00</span>
+          <input id="seekBar" type="range" min="0" max="1000" value="0">
+          <span id="dur" class="time">0:00</span>
+        </div>
+      </div>
+
+      <div class="vol">
+        <svg viewBox="0 0 24 24" width="18" height="18"><path d="M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <input id="volume" type="range" min="0" max="100" value="80">
+      </div>
+    </footer>
+  </div>
 </section>
 
 <div id="toast" class="toast hidden"></div>

@@ -8,11 +8,16 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import java.net.Inet4Address
 import java.security.SecureRandom
@@ -97,6 +102,14 @@ class MusicServerService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var nsd: NsdManager? = null
     private var nsdListener: NsdManager.RegistrationListener? = null
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val nsdRefresh = Runnable {
+        if (server != null) {
+            unregisterNsd()
+            registerNsd()
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -157,6 +170,7 @@ class MusicServerService : Service() {
                 .apply { setReferenceCounted(false); acquire() }
 
             registerNsd()
+            watchNetwork()
             ServerState.error = null
             ServerState.running = true
         } catch (e: Exception) {
@@ -188,10 +202,44 @@ class MusicServerService : Service() {
         }
     }
 
-    private fun stopServer() {
+    private fun unregisterNsd() {
         try { nsdListener?.let { nsd?.unregisterService(it) } } catch (_: Exception) {}
         nsdListener = null
         nsd = null
+    }
+
+    /** При смене сети (Wi-Fi, раздача, VPN) заново объявляем сервис, чтобы ПК находил телефон. */
+    private fun watchNetwork() {
+        if (netCallback != null) return
+        try {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = scheduleNsdRefresh()
+                override fun onLost(network: Network) = scheduleNsdRefresh()
+            }
+            cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)
+            netCallback = cb
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unwatchNetwork() {
+        try {
+            netCallback?.let { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) }
+        } catch (_: Exception) {
+        }
+        netCallback = null
+        mainHandler.removeCallbacks(nsdRefresh)
+    }
+
+    private fun scheduleNsdRefresh() {
+        mainHandler.removeCallbacks(nsdRefresh)
+        mainHandler.postDelayed(nsdRefresh, 2500)
+    }
+
+    private fun stopServer() {
+        unwatchNetwork()
+        unregisterNsd()
         try { server?.stop() } catch (_: Exception) {}
         server = null
         try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) {}

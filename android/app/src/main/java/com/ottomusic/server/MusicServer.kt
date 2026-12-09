@@ -74,7 +74,9 @@ class MusicServer(
         val track = repo.find(m.groupValues[1].toLong())
             ?: return text(Response.Status.NOT_FOUND, "no such track")
 
-        return if (m.groupValues[2] == "stream") stream(session, track) else art(track)
+        if (m.groupValues[2] == "stream") return stream(session, track)
+        val size = session.parameters["size"]?.firstOrNull()?.toIntOrNull()?.coerceIn(48, 512) ?: 512
+        return art(track, size)
     }
 
     private fun stream(session: IHTTPSession, t: Track): Response {
@@ -122,9 +124,9 @@ class MusicServer(
         return resp
     }
 
-    private fun art(t: Track): Response {
+    private fun art(t: Track, size: Int): Response {
         return try {
-            val bmp = context.contentResolver.loadThumbnail(t.uri, Size(512, 512), null)
+            val bmp = context.contentResolver.loadThumbnail(t.uri, Size(size, size), null)
             val out = ByteArrayOutputStream()
             bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
             val bytes = out.toByteArray()

@@ -6,9 +6,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
@@ -68,7 +71,9 @@ class MainActivity : Activity() {
             setOnClickListener { onButton() }
         }
         val hint = label(13f, "#6C6C80").apply {
-            text = "Телефон и ПК должны быть в одной сети (общий Wi‑Fi или раздача с телефона). " +
+            text = "Приложение можно закрыть: музыка продолжит раздаваться, пока горит уведомление. " +
+                "Остановить можно кнопкой здесь или в уведомлении.\n\n" +
+                "Телефон и ПК должны быть в одной сети (общий Wi‑Fi или раздача с телефона). " +
                 "Если адресов несколько, пробуй по очереди. " +
                 "Показываются песни из памяти телефона (папка Music, Download, Telegram)."
         }
@@ -159,6 +164,25 @@ class MainActivity : Activity() {
             Intent(this, MusicServerService::class.java)
                 .setAction(MusicServerService.ACTION_START),
         )
+        askBatteryExemption()
+    }
+
+    /** Без этого некоторые прошивки убивают сервис в фоне. Спрашиваем один раз. */
+    private fun askBatteryExemption() {
+        try {
+            val prefs = getSharedPreferences("otto", MODE_PRIVATE)
+            if (prefs.getBoolean("asked_battery", false)) return
+            val pm = getSystemService(PowerManager::class.java)
+            if (pm.isIgnoringBatteryOptimizations(packageName)) return
+            prefs.edit().putBoolean("asked_battery", true).apply()
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName"),
+                ),
+            )
+        } catch (_: Exception) {
+        }
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()

@@ -4,16 +4,25 @@ const $ = (s) => document.querySelector(s);
 const audio = $('#audio');
 
 // ---------- состояние ----------
-let conn = null;          // { base, key, host }
-let tracks = [];          // все треки с телефона
-let view = [];            // отфильтрованный список (то, что видно)
-let queue = [];           // очередь воспроизведения (копия view в момент клика)
-let qi = -1;              // индекс текущего трека в очереди
-let history = [];         // история для «назад» при перемешивании
+let conn = null;          // { base, key, host, name }
+let tracks = [];
+let view = [];
+let queue = [];
+let qi = -1;
+let history = [];
 let shuffle = false;
 let repeat = 'off';       // off | all | one
 let seeking = false;
+let wantPlay = false;     // хочет ли пользователь, чтобы музыка играла
 let toastTimer = null;
+
+// состояние связи
+let lost = false;
+let recovering = false;
+let hbTimer = null;
+let hbFails = 0;
+let retryTimer = null;
+let autoRetry = false;
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
@@ -44,17 +53,25 @@ function url(path, extra = '') {
   return `${conn.base}${path}?key=${encodeURIComponent(conn.key)}${extra}`;
 }
 
+function artUrl(t, size) {
+  return url(`/api/tracks/${t.id}/art`, `&size=${size}`);
+}
+
 async function getJson(u, timeoutMs = 8000) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const r = await fetch(u, { signal: ctl.signal });
+    const r = await fetch(u, { signal: ctl.signal, cache: 'no-store' });
     if (r.status === 401) throw new Error('bad-key');
     if (!r.ok) throw new Error('http-' + r.status);
     return await r.json();
   } finally {
     clearTimeout(timer);
   }
+}
+
+function setRange(el, fraction) {
+  el.style.setProperty('--p', `${Math.max(0, Math.min(1, fraction)) * 100}%`);
 }
 
 // ---------- подключение ----------
@@ -65,52 +82,163 @@ function parseHost(input) {
   return h;
 }
 
-async function connect(hostInput, key) {
+function setConnectMsg(text, ok = false) {
+  const m = $('#connectMsg');
+  m.className = ok ? 'msg ok' : 'msg';
+  m.textContent = text;
+}
+
+async function connect(hostInput, key, silent = false) {
   const host = parseHost(hostInput);
-  const msg = $('#connectMsg');
-  msg.className = 'msg';
-  if (!host) { msg.textContent = 'Введи адрес телефона'; return false; }
-  if (!/^\d{6}$/.test(key)) { msg.textContent = 'Код — 6 цифр с экрана телефона'; return false; }
+  if (!host) { setConnectMsg('Введи адрес телефона'); return false; }
+  if (!/^\d{6}$/.test(key)) { setConnectMsg('Код — 6 цифр с экрана телефона'); return false; }
 
   $('#connectBtn').disabled = true;
-  msg.className = 'msg ok';
-  msg.textContent = 'Подключаюсь…';
+  setConnectMsg(silent ? 'Жду телефон… подключусь автоматически' : 'Подключаюсь…', true);
   try {
     const base = `http://${host}`;
     const info = await getJson(`${base}/api/info`, 5000);
     if (info.app !== 'music-otto') throw new Error('not-otto');
-    conn = { base, key, host };
-    const list = await getJson(url('/api/tracks'), 30000);
-    tracks = list;
+    conn = { base, key, host, name: info.name || '' };
+    tracks = await getJson(url('/api/tracks'), 30000);
     store.set('host', host);
     store.set('key', key);
+    store.set('auto', true);
+    autoRetry = false;
+    clearTimeout(retryTimer);
     showPlayer();
     return true;
   } catch (e) {
     conn = null;
-    msg.className = 'msg';
-    msg.textContent =
-      e.message === 'bad-key' ? 'Неверный код' :
-      e.message === 'not-otto' ? 'По этому адресу не Music Otto' :
-      'Не удалось подключиться. Проверь, что сервер запущен на телефоне и обе сети совпадают.';
+    if (e.message === 'bad-key') {
+      autoRetry = false;
+      setConnectMsg('Неверный код');
+    } else if (e.message === 'not-otto') {
+      autoRetry = false;
+      setConnectMsg('По этому адресу не Music Otto');
+    } else if (autoRetry) {
+      setConnectMsg('Телефон пока недоступен. Жду и пробую снова…', true);
+      scheduleRetry();
+    } else {
+      setConnectMsg('Не удалось подключиться. Проверь, что сервер запущен на телефоне и обе сети совпадают.');
+    }
     return false;
   } finally {
     $('#connectBtn').disabled = false;
   }
 }
 
-function showConnect() {
+function scheduleRetry() {
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => {
+    if (!autoRetry || conn) return;
+    connect($('#host').value, $('#key').value, true);
+  }, 4000);
+}
+
+function showConnect(msg) {
+  stopHeartbeat();
+  lost = false;
+  wantPlay = false;
   audio.pause();
   audio.removeAttribute('src');
   audio.load();
+  document.body.classList.add('paused');
   $('#player').classList.add('hidden');
   $('#connect').classList.remove('hidden');
+  if (msg) setConnectMsg(msg);
 }
 
 function showPlayer() {
   $('#connect').classList.add('hidden');
   $('#player').classList.remove('hidden');
+  setConnState(true);
   applyFilter();
+  startHeartbeat();
+}
+
+// ---------- связь: проверка и восстановление ----------
+function setConnState(ok) {
+  const p = $('#connState');
+  p.className = ok ? 'pill ok' : 'pill bad';
+  p.querySelector('span').textContent = ok
+    ? `Подключено${conn && conn.name ? ': ' + conn.name : ''}`
+    : 'Нет связи, переподключаюсь…';
+}
+
+function startHeartbeat() {
+  stopHeartbeat();
+  hbFails = 0;
+  hbTimer = setInterval(heartbeat, 4000);
+}
+
+function stopHeartbeat() {
+  clearInterval(hbTimer);
+  hbTimer = null;
+}
+
+async function heartbeat() {
+  if (!conn || recovering) return;
+  try {
+    await getJson(`${conn.base}/api/info`, 3000);
+    hbFails = 0;
+    if (lost) await recover();
+  } catch {
+    hbFails++;
+    if (hbFails >= 2 && !lost) onLost();
+  }
+}
+
+function onLost() {
+  if (lost || !conn) return;
+  lost = true;
+  setConnState(false);
+}
+
+async function recover() {
+  if (recovering || !conn) return;
+  recovering = true;
+  try {
+    // Заодно проверяем, что код не изменился, и подтягиваем свежий список.
+    const list = await getJson(url('/api/tracks'), 30000);
+    if (list.length !== tracks.length) { tracks = list; applyFilter(); }
+    lost = false;
+    hbFails = 0;
+    setConnState(true);
+    toast('Связь восстановлена');
+
+    const t = currentTrack();
+    if (t && audio.getAttribute('src') && (audio.error || audio.readyState < 3)) {
+      const pos = audio.currentTime || 0;
+      const play = wantPlay;
+      audio.src = url(`/api/tracks/${t.id}/stream`);
+      audio.addEventListener('loadedmetadata', () => {
+        try { audio.currentTime = pos; } catch { /* ignore */ }
+        if (play) audio.play().catch(() => {});
+      }, { once: true });
+    }
+  } catch (e) {
+    if (e.message === 'bad-key') {
+      conn = null;
+      showConnect('Код на телефоне изменился. Введи новый код.');
+    }
+  } finally {
+    recovering = false;
+  }
+}
+
+// Телефон мог получить другой IP (перезапуск раздачи, другая сеть) — ищем его по имени.
+function onPhoneFound(p) {
+  phones.set(p.name, p);
+  renderPhones();
+  if (!conn || !conn.name || !p.name.includes(conn.name)) return;
+  const host = `${p.host}:${p.port}`;
+  if (host !== conn.host) {
+    conn.host = host;
+    conn.base = `http://${host}`;
+    store.set('host', host);
+    if (lost) heartbeat();
+  }
 }
 
 // ---------- список ----------
@@ -125,19 +253,26 @@ function applyFilter() {
 function renderList() {
   const list = $('#list');
   const cur = currentTrack();
-  const html = view.map((t, i) => `
+  list.innerHTML = view.map((t, i) => `
     <div class="row${cur && cur.id === t.id ? ' playing' : ''}" data-i="${i}" data-id="${t.id}">
       <span class="n">${i + 1}</span>
-      <div><div class="title">${esc(t.title)}</div><div class="artist">${esc(t.artist)}</div></div>
+      <span class="eq"><b></b><b></b><b></b></span>
+      <div class="thumb" style="--h:${(t.id * 47) % 360}"><div class="art-ph">♪</div><img loading="lazy" src="${esc(artUrl(t, 96))}" alt=""></div>
+      <div style="min-width:0"><div class="rt">${esc(t.title)}</div><div class="ra">${esc(t.artist)}</div></div>
       <span class="album">${esc(t.album)}</span>
       <span class="dur">${fmt(t.duration / 1000)}</span>
     </div>`).join('');
-  list.innerHTML = html;
   $('#empty').classList.toggle('hidden', view.length > 0);
   $('#count').textContent = tracks.length === view.length
     ? `${tracks.length} песен`
     : `${view.length} из ${tracks.length}`;
 }
+
+// Нет обложки — убираем сломанную картинку, остаётся цветная заглушка.
+document.addEventListener('error', (e) => {
+  const el = e.target;
+  if (el && el.tagName === 'IMG' && el.closest('.thumb, .mini-art, .side-art')) el.style.display = 'none';
+}, true);
 
 function markPlaying() {
   const cur = currentTrack();
@@ -164,18 +299,31 @@ function playIndex(i, pushHistory = true) {
   qi = i;
   const t = queue[qi];
   audio.src = url(`/api/tracks/${t.id}/stream`);
-  audio.play().catch(() => { /* ошибка придёт в событии error */ });
+  wantPlay = true;
+  audio.play().catch(() => { /* ошибку обработает событие error */ });
   updateNowPlaying(t);
   markPlaying();
   store.set('lastId', t.id);
 }
 
+function setArt(imgEl, src) {
+  imgEl.style.display = '';
+  imgEl.onerror = () => { imgEl.style.display = 'none'; };
+  imgEl.src = src;
+}
+
 function updateNowPlaying(t) {
   $('#nowTitle').textContent = t.title;
   $('#nowArtist').textContent = [t.artist, t.album].filter(Boolean).join(' — ');
-  const cover = $('#cover');
-  cover.onerror = () => { cover.removeAttribute('src'); };
-  cover.src = url(`/api/tracks/${t.id}/art`);
+  $('#sideTitle').textContent = t.title;
+  $('#sideArtist').textContent = t.artist;
+  $('#sideAlbum').textContent = t.album;
+  const hue = (t.id * 47) % 360;
+  for (const el of document.querySelectorAll('.mini-art, .side-art')) el.style.setProperty('--h', hue);
+
+  setArt($('#cover'), artUrl(t, 128));
+  setArt($('#sideCover'), artUrl(t, 512));
+  $('#sideGlow').style.backgroundImage = `url("${artUrl(t, 128)}")`;
   document.title = `${t.title} — Music Otto`;
 
   if ('mediaSession' in navigator) {
@@ -183,7 +331,7 @@ function updateNowPlaying(t) {
       title: t.title,
       artist: t.artist,
       album: t.album,
-      artwork: [{ src: url(`/api/tracks/${t.id}/art`), sizes: '512x512', type: 'image/jpeg' }],
+      artwork: [{ src: artUrl(t, 512), sizes: '512x512', type: 'image/jpeg' }],
     });
   }
 }
@@ -208,7 +356,7 @@ function next(auto = false) {
   if (shuffle) { playIndex(randomIndex()); return; }
   if (qi + 1 < queue.length) { playIndex(qi + 1); return; }
   if (repeat === 'all') { playIndex(0); return; }
-  if (auto) { audio.pause(); setPlayIcon(false); } // конец очереди
+  if (auto) { wantPlay = false; audio.pause(); } // конец очереди
 }
 
 function prev() {
@@ -219,16 +367,21 @@ function prev() {
   else audio.currentTime = 0;
 }
 
+function userPlay() { wantPlay = true; audio.play().catch(() => {}); }
+function userPause() { wantPlay = false; audio.pause(); }
+
 function togglePlay() {
-  if (!audio.src) {
+  if (!audio.getAttribute('src')) {
     if (view.length) playFromList(0);
     return;
   }
-  if (audio.paused) audio.play().catch(() => {}); else audio.pause();
+  if (audio.paused) userPlay(); else userPause();
 }
 
 function setPlayIcon(playing) {
-  $('#playBtn').textContent = playing ? '⏸' : '▶';
+  $('#icoPlay').classList.toggle('hidden', playing);
+  $('#icoPause').classList.toggle('hidden', !playing);
+  document.body.classList.toggle('paused', !playing);
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
 }
 
@@ -239,13 +392,21 @@ audio.addEventListener('ended', () => next(true));
 audio.addEventListener('timeupdate', () => {
   $('#cur').textContent = fmt(audio.currentTime);
   if (!seeking && isFinite(audio.duration) && audio.duration > 0) {
-    $('#seekBar').value = Math.round((audio.currentTime / audio.duration) * 1000);
+    const f = audio.currentTime / audio.duration;
+    $('#seekBar').value = Math.round(f * 1000);
+    setRange($('#seekBar'), f);
   }
 });
 audio.addEventListener('durationchange', () => { $('#dur').textContent = fmt(audio.duration); });
-audio.addEventListener('error', () => {
-  if (!audio.src) return;
-  toast('Не удалось воспроизвести трек. Проверь, что телефон в сети и сервер запущен.');
+audio.addEventListener('error', async () => {
+  if (!audio.getAttribute('src') || lost || !conn) return;
+  try {
+    await getJson(`${conn.base}/api/info`, 3000);
+    toast('Не удалось воспроизвести этот трек');
+  } catch {
+    hbFails = 2;
+    onLost();
+  }
 });
 
 // ---------- элементы управления ----------
@@ -268,13 +429,14 @@ $('#repeatBtn').onclick = () => {
 function applyRepeatUi() {
   const b = $('#repeatBtn');
   b.classList.toggle('on', repeat !== 'off');
-  b.textContent = repeat === 'one' ? '🔂' : '⟳';
+  $('#repeatOne').classList.toggle('hidden', repeat !== 'one');
   b.title = repeat === 'off' ? 'Повтор: выкл' : repeat === 'all' ? 'Повтор: все' : 'Повтор: один трек';
 }
 
 const seekBar = $('#seekBar');
 seekBar.addEventListener('input', () => {
   seeking = true;
+  setRange(seekBar, seekBar.value / 1000);
   if (isFinite(audio.duration)) $('#cur').textContent = fmt((seekBar.value / 1000) * audio.duration);
 });
 seekBar.addEventListener('change', () => {
@@ -282,9 +444,11 @@ seekBar.addEventListener('change', () => {
   seeking = false;
 });
 
-$('#volume').addEventListener('input', (e) => {
-  audio.volume = e.target.value / 100;
-  store.set('volume', Number(e.target.value));
+const volume = $('#volume');
+volume.addEventListener('input', () => {
+  audio.volume = volume.value / 100;
+  setRange(volume, volume.value / 100);
+  store.set('volume', Number(volume.value));
 });
 
 $('#list').addEventListener('click', (e) => {
@@ -311,10 +475,12 @@ $('#refreshBtn').onclick = async () => {
 
 $('#disconnectBtn').onclick = () => {
   conn = null; tracks = []; view = []; queue = []; qi = -1;
+  autoRetry = false;
+  store.set('auto', false);
   showConnect();
+  setConnectMsg('');
 };
 
-// Горячие клавиши (не мешаем вводу в поле поиска)
 document.addEventListener('keydown', (e) => {
   const typing = e.target.tagName === 'INPUT' && e.target.type !== 'range';
   if (typing) return;
@@ -324,22 +490,24 @@ document.addEventListener('keydown', (e) => {
   else if (e.code === 'ArrowLeft') audio.currentTime = Math.max(0, audio.currentTime - 5);
 });
 
-// Медиа-клавиши и системный оверлей Windows
 if ('mediaSession' in navigator) {
   const ms = navigator.mediaSession;
-  ms.setActionHandler('play', () => audio.play());
-  ms.setActionHandler('pause', () => audio.pause());
+  ms.setActionHandler('play', userPlay);
+  ms.setActionHandler('pause', userPause);
   ms.setActionHandler('previoustrack', prev);
   ms.setActionHandler('nexttrack', () => next(false));
   ms.setActionHandler('seekto', (d) => { if (d.seekTime != null) audio.currentTime = d.seekTime; });
 }
 
 // ---------- поиск телефонов ----------
-const phones = new Map(); // name -> {name, host, port}
+const phones = new Map();
 
 function renderPhones() {
   const box = $('#phones');
-  if (!phones.size) { box.innerHTML = '<span class="muted">Пока не найдено. Запусти сервер на телефоне или введи адрес вручную.</span>'; return; }
+  if (!phones.size) {
+    box.innerHTML = '<span class="muted">Пока не найдено. Запусти сервер на телефоне или введи адрес вручную.</span>';
+    return;
+  }
   box.innerHTML = '';
   for (const p of phones.values()) {
     const b = document.createElement('button');
@@ -354,29 +522,42 @@ function renderPhones() {
 }
 
 if (window.otto) {
-  window.otto.onPhoneUp((p) => { phones.set(p.name, p); renderPhones(); });
+  window.otto.onPhoneUp(onPhoneFound);
   window.otto.onPhoneDown((p) => { phones.delete(p.name); renderPhones(); });
 }
 setTimeout(() => { if (!phones.size) renderPhones(); }, 3000);
 
 // ---------- старт ----------
-$('#connectBtn').onclick = () => connect($('#host').value, $('#key').value);
+$('#connectBtn').onclick = () => {
+  autoRetry = false;
+  clearTimeout(retryTimer);
+  connect($('#host').value, $('#key').value);
+};
 $('#key').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#connectBtn').click(); });
 $('#host').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#key').focus(); });
+for (const id of ['#host', '#key']) {
+  $(id).addEventListener('input', () => { autoRetry = false; clearTimeout(retryTimer); });
+}
 
 (function init() {
   const vol = store.get('volume', 80);
-  $('#volume').value = vol;
+  volume.value = vol;
   audio.volume = vol / 100;
+  setRange(volume, vol / 100);
+  setRange(seekBar, 0);
   shuffle = store.get('shuffle', false);
   $('#shuffleBtn').classList.toggle('on', shuffle);
   repeat = store.get('repeat', 'off');
   applyRepeatUi();
+  document.body.classList.add('paused');
 
   const host = store.get('host', '');
   const key = store.get('key', '');
   $('#host').value = host;
   $('#key').value = key;
-  // Автоматически входим, если уже подключались раньше.
-  if (host && key) connect(host, key);
+  // Если уже подключались — входим сами и, пока телефон недоступен, пробуем снова и снова.
+  if (host && key && store.get('auto', true)) {
+    autoRetry = true;
+    connect(host, key, true);
+  }
 })();
