@@ -1,0 +1,46 @@
+name: Windows installer
+
+on:
+  push:
+    branches: [main]
+    paths: ["windows/**", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install
+        run: npm install
+
+      - name: Build installer
+        run: npx electron-builder --win --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MusicOtto-windows
+          path: windows/dist/MusicOtto-Setup.exe
+
+      - name: Publish to Releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view windows-latest >/dev/null 2>&1 \
+            || gh release create windows-latest --title "Windows installer (latest)" \
+                 --notes "Автоматическая сборка последней версии программы для Windows 10/11."
+          gh release upload windows-latest dist/MusicOtto-Setup.exe --clobber

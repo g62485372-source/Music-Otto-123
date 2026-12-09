@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; connect-src http:; media-src http:; img-src 'self' http: data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>Music Otto</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Экран подключения -->
+<section id="connect" class="screen">
+  <div class="card">
+    <h1>Music Otto</h1>
+    <p class="muted">Открой приложение на телефоне и нажми «Запустить». Телефон и ПК должны быть в одной Wi‑Fi сети.</p>
+
+    <h2>Найденные телефоны</h2>
+    <div id="phones" class="phones"><span class="muted">Ищу…</span></div>
+
+    <h2>Подключение</h2>
+    <div class="form">
+      <label>Адрес телефона
+        <input id="host" placeholder="192.168.1.5:8765" autocomplete="off" spellcheck="false">
+      </label>
+      <label>Код с экрана телефона
+        <input id="key" placeholder="123456" inputmode="numeric" maxlength="6" autocomplete="off">
+      </label>
+      <button id="connectBtn" class="primary">Подключиться</button>
+      <div id="connectMsg" class="msg"></div>
+    </div>
+  </div>
+</section>
+
+<!-- Экран плеера -->
+<section id="player" class="screen hidden">
+  <header>
+    <div class="brand">Music Otto</div>
+    <input id="search" type="search" placeholder="Поиск по названию, исполнителю, альбому" autocomplete="off">
+    <span id="count" class="muted"></span>
+    <button id="refreshBtn" class="ghost" title="Обновить список с телефона">Обновить</button>
+    <button id="disconnectBtn" class="ghost" title="Отключиться">Выйти</button>
+  </header>
+
+  <main id="list"></main>
+  <div id="empty" class="empty hidden">Ничего не найдено</div>
+
+  <footer>
+    <div class="now">
+      <img id="cover" alt="" class="cover">
+      <div class="meta">
+        <div id="nowTitle" class="title">Ничего не играет</div>
+        <div id="nowArtist" class="artist"></div>
+      </div>
+    </div>
+
+    <div class="center">
+      <div class="controls">
+        <button id="shuffleBtn" class="icon" title="Перемешать">⇄</button>
+        <button id="prevBtn" class="icon" title="Предыдущий">⏮</button>
+        <button id="playBtn" class="icon big" title="Играть / пауза (пробел)">▶</button>
+        <button id="nextBtn" class="icon" title="Следующий">⏭</button>
+        <button id="repeatBtn" class="icon" title="Повтор">⟳</button>
+      </div>
+      <div class="seek">
+        <span id="cur" class="time">0:00</span>
+        <input id="seekBar" type="range" min="0" max="1000" value="0">
+        <span id="dur" class="time">0:00</span>
+      </div>
+    </div>
+
+    <div class="vol">
+      <span>🔊</span>
+      <input id="volume" type="range" min="0" max="100" value="80">
+    </div>
+  </footer>
+</section>
+
+<div id="toast" class="toast hidden"></div>
+<audio id="audio" preload="auto"></audio>
+
+<script src="app.js"></script>
+</body>
+</html>
