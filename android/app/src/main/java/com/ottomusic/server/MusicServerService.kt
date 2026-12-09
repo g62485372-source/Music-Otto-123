@@ -8,7 +8,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.net.ConnectivityManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -35,13 +34,51 @@ object ServerState {
         return k
     }
 
-    fun localIp(context: Context): String? {
-        val cm = context.getSystemService(ConnectivityManager::class.java)
-        val lp = cm.getLinkProperties(cm.activeNetwork) ?: return null
-        return lp.linkAddresses
-            .map { it.address }
-            .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
-            ?.hostAddress
+    /**
+     * Все локальные адреса телефона, по которым может подключиться ПК.
+     * Адреса мобильной сети оператора (rmnet*, диапазон 100.64.0.0/10) пропускаем:
+     * при раздаче интернета с телефона активная сеть — именно мобильная,
+     * а ПК видит телефон по адресу точки доступа (ap0/swlan0).
+     */
+    fun localAddresses(): List<String> {
+        val found = ArrayList<Pair<Int, String>>()
+        val ifaces = try {
+            java.net.NetworkInterface.getNetworkInterfaces()?.toList()
+        } catch (e: Exception) {
+            null
+        } ?: return emptyList()
+
+        for (nif in ifaces) {
+            try {
+                if (!nif.isUp || nif.isLoopback) continue
+            } catch (e: Exception) {
+                continue
+            }
+            val name = nif.name.lowercase()
+            if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("tun") ||
+                name.startsWith("v4-") || name.startsWith("dummy") || name.startsWith("clat")
+            ) continue
+            for (addr in nif.inetAddresses.toList()) {
+                if (addr !is Inet4Address || addr.isLoopbackAddress || addr.isLinkLocalAddress) continue
+                val ip = addr.hostAddress ?: continue
+                if (isCarrierGradeNat(ip)) continue
+                val rank = when {
+                    name.startsWith("ap") || name.startsWith("swlan") || name.contains("softap") -> 0
+                    name.startsWith("wlan") -> 1
+                    else -> 2
+                }
+                found.add(rank to ip)
+            }
+        }
+        return found.sortedBy { it.first }.map { it.second }.distinct()
+    }
+
+    private fun isCarrierGradeNat(ip: String): Boolean {
+        val p = ip.split(".")
+        if (p.size != 4) return false
+        val a = p[0].toIntOrNull() ?: return false
+        val b = p[1].toIntOrNull() ?: return false
+        return a == 100 && b in 64..127
     }
 }
 

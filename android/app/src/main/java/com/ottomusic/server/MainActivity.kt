@@ -68,7 +68,8 @@ class MainActivity : Activity() {
             setOnClickListener { onButton() }
         }
         val hint = label(13f, "#6C6C80").apply {
-            text = "Телефон и ПК должны быть в одной Wi‑Fi сети. " +
+            text = "Телефон и ПК должны быть в одной сети (общий Wi‑Fi или раздача с телефона). " +
+                "Если адресов несколько, пробуй по очереди. " +
                 "Показываются песни из памяти телефона (папка Music, Download, Telegram)."
         }
 
@@ -109,7 +110,7 @@ class MainActivity : Activity() {
 
     private fun refreshUi() {
         val running = ServerState.running
-        val ip = ServerState.localIp(this)
+        val ips = if (running) ServerState.localAddresses() else emptyList()
         code.text = ServerState.key(this)
         count.text = if (running) "Песен доступно: ${ServerState.trackCount}" else ""
         button.text = if (running) "Остановить" else "Запустить"
@@ -122,8 +123,8 @@ class MainActivity : Activity() {
         }
         address.text = when {
             !running -> ""
-            ip == null -> "Нет Wi‑Fi подключения"
-            else -> "$ip:${ServerState.PORT}"
+            ips.isEmpty() -> "Нет локальной сети. Подключись к Wi‑Fi или включи раздачу"
+            else -> ips.joinToString("\n") { "$it:${ServerState.PORT}" }
         }
     }
 
