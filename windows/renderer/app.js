@@ -2,12 +2,16 @@
 
 const $ = (s) => document.querySelector(s);
 const audio = $('#audio');
-// Нужно, чтобы анализатор спектра получал звук с телефона (сервер отдаёт CORS-заголовки).
+// Нужно, чтобы анализатор спектра получал звук (и с телефона, и из файлов на ПК — оба отдают CORS-заголовки).
 audio.crossOrigin = 'anonymous';
 
+const hasOtto = !!(window.otto && window.otto.loadLibrary);
+
 // ---------- состояние ----------
-let conn = null;          // { base, key, host, name }
-let tracks = [];
+let conn = null;          // { base, key, host, name, badKey } — последний известный телефон
+let online = false;       // телефон сейчас отвечает
+let quiet = false;        // пользователь нажал на плашку: показываем её в обычном виде
+let tracks = [];          // то, что сейчас доступно для показа
 let view = [];
 let queue = [];
 let qi = -1;
@@ -16,15 +20,18 @@ let shuffle = false;
 let repeat = 'off';       // off | all | one
 let seeking = false;
 let wantPlay = false;     // хочет ли пользователь, чтобы музыка играла
+let playingLocal = false; // текущий трек играет из файла на ПК
 let toastTimer = null;
 
-// состояние связи
-let lost = false;
 let recovering = false;
 let hbTimer = null;
 let hbFails = 0;
 let retryTimer = null;
 let autoRetry = false;
+
+// библиотека на ПК: { autoSync, tracks: { [key]: запись } }
+let lib = { autoSync: false, tracks: {} };
+let libDir = '';
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
@@ -37,6 +44,11 @@ function fmt(sec) {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function fmtSize(b) {
+  if (b >= 1073741824) return `${(b / 1073741824).toFixed(1)} ГБ`;
+  return `${Math.max(1, Math.round(b / 1048576))} МБ`;
 }
 
 function esc(s) {
@@ -55,8 +67,11 @@ function url(path, extra = '') {
   return `${conn.base}${path}?key=${encodeURIComponent(conn.key)}${extra}`;
 }
 
-function artUrl(t, size) {
-  return url(`/api/tracks/${t.id}/art`, `&size=${size}`);
+// Обложка: сохранённая на ПК, иначе с телефона (если он в сети), иначе нет.
+function artSrc(t, size) {
+  if (t.art && hasOtto) return window.otto.localUrl(t.art);
+  if (online && conn && t.onPhone) return url(`/api/tracks/${t.id}/art`, `&size=${size}`);
+  return '';
 }
 
 async function getJson(u, timeoutMs = 8000) {
@@ -74,6 +89,50 @@ async function getJson(u, timeoutMs = 8000) {
 
 function setRange(el, fraction) {
   el.style.setProperty('--p', `${Math.max(0, Math.min(1, fraction)) * 100}%`);
+}
+
+// ---------- библиотека: записи и хранение ----------
+function trackKey(t) {
+  return `${t.size}|${t.duration}|${t.title}|${t.artist}`;
+}
+
+let saveTimer = null;
+function saveLib(now = false) {
+  if (!hasOtto) return;
+  clearTimeout(saveTimer);
+  const run = () => window.otto.saveLibrary({ v: 1, autoSync: lib.autoSync, tracks: lib.tracks });
+  if (now) run(); else saveTimer = setTimeout(run, 500);
+}
+
+// Добавляем в библиотеку то, что отдал телефон; не трогаем статусы и скачанные файлы.
+function mergePhone(list) {
+  const seen = new Set();
+  const now = Date.now();
+  list.forEach((t, i) => {
+    const key = trackKey(t);
+    seen.add(key);
+    let r = lib.tracks[key];
+    if (!r) r = lib.tracks[key] = { key, local: null, art: null, status: 'visible', ts: now };
+    r.id = t.id; r.title = t.title; r.artist = t.artist; r.album = t.album;
+    r.duration = t.duration; r.size = t.size; r.onPhone = true; r.ord = i;
+  });
+  for (const [k, r] of Object.entries(lib.tracks)) {
+    if (seen.has(k)) continue;
+    r.onPhone = false;
+    r.ord = 1e9;
+    if (!r.local && r.status === 'visible') delete lib.tracks[k];
+  }
+}
+
+function visibleList() {
+  return Object.values(lib.tracks)
+    .filter((r) => r.status === 'visible' && (r.local || (online && r.onPhone)))
+    .sort((a, b) => (a.ord ?? 1e9) - (b.ord ?? 1e9) || String(a.title).localeCompare(String(b.title)));
+}
+
+// Можно ли сейчас проиграть трек: есть файл на ПК или телефон в сети.
+function canPlay(t) {
+  return !!t && t.status === 'visible' && ((!!t.local && hasOtto) || (online && !!conn && !!t.onPhone));
 }
 
 // ---------- подключение ----------
@@ -101,17 +160,24 @@ async function connect(hostInput, key, silent = false) {
     const base = `http://${host}`;
     const info = await getJson(`${base}/api/info`, 5000);
     if (info.app !== 'music-otto') throw new Error('not-otto');
-    conn = { base, key, host, name: info.name || '' };
-    tracks = await getJson(url('/api/tracks'), 30000);
+    const c = { base, key, host, name: info.name || '' };
+    conn = c;
+    const list = await getJson(url('/api/tracks'), 30000);
     store.set('host', host);
     store.set('key', key);
+    store.set('phoneName', c.name);
     store.set('auto', true);
     autoRetry = false;
     clearTimeout(retryTimer);
+    online = true;
+    quiet = false;
+    mergePhone(list);
+    saveLib();
     showPlayer();
     return true;
   } catch (e) {
     conn = null;
+    online = false;
     if (e.message === 'bad-key') {
       autoRetry = false;
       setConnectMsg('Неверный код');
@@ -133,40 +199,75 @@ async function connect(hostInput, key, silent = false) {
 function scheduleRetry() {
   clearTimeout(retryTimer);
   retryTimer = setTimeout(() => {
-    if (!autoRetry || conn) return;
+    if (!autoRetry || online) return;
     connect($('#host').value, $('#key').value, true);
   }, 4000);
 }
 
+function localCount() {
+  return Object.values(lib.tracks).filter((r) => r.local && r.status === 'visible').length;
+}
+
 function showConnect(msg) {
   stopHeartbeat();
-  lost = false;
+  online = false;
   wantPlay = false;
+  playingLocal = false;
   audio.pause();
   audio.removeAttribute('src');
   audio.load();
   document.body.classList.add('paused');
   $('#player').classList.add('hidden');
   $('#connect').classList.remove('hidden');
+  $('#offlineBtn').classList.toggle('hidden', localCount() === 0);
   if (msg) setConnectMsg(msg);
 }
 
 function showPlayer() {
   $('#connect').classList.add('hidden');
   $('#player').classList.remove('hidden');
-  setConnState(true);
+  setConnState();
   applyFilter();
   startHeartbeat();
+  updateLibUi();
+  if (online) afterOnline();
+}
+
+// Вход без телефона: сразу открываем библиотеку, а телефон ищем в фоне.
+function enterOffline() {
+  const host = store.get('host', '');
+  const key = store.get('key', '');
+  conn = host && key ? { base: `http://${host}`, key, host, name: store.get('phoneName', '') } : null;
+  online = false;
+  quiet = false;
+  showPlayer();
+  if (conn) heartbeat();
 }
 
 // ---------- связь: проверка и восстановление ----------
-function setConnState(ok) {
+function setConnState() {
   const p = $('#connState');
-  p.className = ok ? 'pill ok' : 'pill bad';
-  p.querySelector('span').textContent = ok
-    ? `Подключено${conn && conn.name ? ': ' + conn.name : ''}`
-    : 'Нет связи, переподключаюсь…';
+  const span = p.querySelector('span');
+  if (online) {
+    p.className = 'pill ok';
+    span.textContent = `Подключено${conn && conn.name ? ': ' + conn.name : ''}`;
+  } else if (conn && conn.badKey) {
+    p.className = 'pill off';
+    span.textContent = 'Код на телефоне изменился';
+  } else {
+    p.className = quiet ? 'pill quiet' : 'pill off';
+    span.textContent = quiet ? 'Без телефона' : 'Телефон не в сети';
+  }
 }
+
+$('#connState').onclick = () => {
+  if (online) { toast(`Телефон: ${conn.host}`); return; }
+  quiet = true;
+  setConnState();
+  if (!conn) toast('Телефон не подключён. Нажми «Выйти» и введи адрес.', 4000);
+  else if (conn.badKey) toast('Нажми «Выйти» и введи новый код с телефона.', 4000);
+  else { toast('Музыка с ПК играет как обычно. Телефон ищу в фоне.'); heartbeat(); }
+};
 
 function startHeartbeat() {
   stopHeartbeat();
@@ -180,37 +281,57 @@ function stopHeartbeat() {
 }
 
 async function heartbeat() {
-  if (!conn || recovering) return;
+  if (!conn || recovering || conn.badKey) return;
   try {
-    await getJson(`${conn.base}/api/info`, 3000);
+    const info = await getJson(`${conn.base}/api/info`, 3000);
     hbFails = 0;
-    if (lost) await recover();
+    if (info.app === 'music-otto' && !online) await goOnline();
   } catch {
     hbFails++;
-    if (hbFails >= 2 && !lost) onLost();
+    if (hbFails >= 2 && online) goOffline();
   }
 }
 
-function onLost() {
-  if (lost || !conn) return;
-  lost = true;
-  setConnState(false);
+function goOffline() {
+  if (!online) return;
+  online = false;
+  setConnState();
+  applyFilter();
+  updateLibUi();
+  // Если текущий трек уже есть на ПК — спокойно переключаемся на файл.
+  const t = currentTrack();
+  if (t && t.local && hasOtto && !playingLocal && audio.getAttribute('src')) {
+    const pos = audio.currentTime || 0;
+    const play = wantPlay;
+    startLocal(t, pos, play);
+  }
 }
 
-async function recover() {
+function startLocal(t, pos, play) {
+  playingLocal = true;
+  audio.src = window.otto.localUrl(t.local);
+  audio.addEventListener('loadedmetadata', () => {
+    try { audio.currentTime = pos; } catch { /* ignore */ }
+    if (play) audio.play().catch(() => {});
+  }, { once: true });
+}
+
+async function goOnline() {
   if (recovering || !conn) return;
   recovering = true;
   try {
-    // Заодно проверяем, что код не изменился, и подтягиваем свежий список.
     const list = await getJson(url('/api/tracks'), 30000);
-    if (list.length !== tracks.length) { tracks = list; applyFilter(); }
-    lost = false;
+    online = true;
+    quiet = false;
     hbFails = 0;
-    setConnState(true);
-    toast('Связь восстановлена');
+    mergePhone(list);
+    saveLib();
+    setConnState();
+    applyFilter();
+    toast('Телефон подключён');
 
     const t = currentTrack();
-    if (t && audio.getAttribute('src') && (audio.error || audio.readyState < 3)) {
+    if (t && !playingLocal && audio.getAttribute('src') && (audio.error || audio.readyState < 3) && t.onPhone) {
       const pos = audio.currentTime || 0;
       const play = wantPlay;
       audio.src = url(`/api/tracks/${t.id}/stream`);
@@ -219,10 +340,12 @@ async function recover() {
         if (play) audio.play().catch(() => {});
       }, { once: true });
     }
+    afterOnline();
   } catch (e) {
     if (e.message === 'bad-key') {
-      conn = null;
-      showConnect('Код на телефоне изменился. Введи новый код.');
+      conn.badKey = true;
+      if (localCount() === 0) showConnect('Код на телефоне изменился. Введи новый код.');
+      else { setConnState(); toast('Код на телефоне изменился. Нажми «Выйти» и введи новый.', 6000); }
     }
   } finally {
     recovering = false;
@@ -239,12 +362,13 @@ function onPhoneFound(p) {
     conn.host = host;
     conn.base = `http://${host}`;
     store.set('host', host);
-    if (lost) heartbeat();
+    if (!online) heartbeat();
   }
 }
 
 // ---------- список ----------
 function applyFilter() {
+  tracks = visibleList();
   const q = $('#search').value.trim().toLowerCase();
   view = q
     ? tracks.filter((t) => `${t.title} ${t.artist} ${t.album}`.toLowerCase().includes(q))
@@ -252,22 +376,38 @@ function applyFilter() {
   renderList();
 }
 
-function renderList() {
-  const list = $('#list');
-  const cur = currentTrack();
-  list.innerHTML = view.map((t, i) => `
-    <div class="row${cur && cur.id === t.id ? ' playing' : ''}" data-i="${i}" data-id="${t.id}">
+const DOTS = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="12" cy="19" r="1.9"/></svg>';
+
+function rowHtml(t, i, cur) {
+  const art = artSrc(t, 96);
+  return `
+    <div class="row${cur && cur.key === t.key ? ' playing' : ''}" data-i="${i}" data-k="${esc(t.key)}">
       <span class="n">${i + 1}</span>
       <span class="eq"><b></b><b></b><b></b></span>
-      <div class="thumb" style="--h:${(t.id * 47) % 360}"><div class="art-ph">♪</div><img loading="lazy" src="${esc(artUrl(t, 96))}" alt=""></div>
+      <div class="thumb" style="--h:${((t.id || 0) * 47) % 360}"><div class="art-ph">♪</div>${art ? `<img loading="lazy" src="${esc(art)}" alt="">` : ''}</div>
       <div style="min-width:0"><div class="rt">${esc(t.title)}</div><div class="ra">${esc(t.artist)}</div></div>
-      <span class="album">${esc(t.album)}</span>
-      <span class="dur">${fmt(t.duration / 1000)}</span>
-    </div>`).join('');
+      <span class="dur">${t.local ? '<i class="pc" title="Есть на ПК"></i>' : ''}${fmt(t.duration / 1000)}</span>
+      <button class="more" title="Ещё" aria-label="Ещё" aria-haspopup="menu">${DOTS}</button>
+    </div>`;
+}
+
+function renderList() {
+  const list = $('#list');
+  const top = list.scrollTop;
+  const cur = currentTrack();
+  list.innerHTML = view.map((t, i) => rowHtml(t, i, cur)).join('');
+  list.scrollTop = top;
   $('#empty').classList.toggle('hidden', view.length > 0);
+  $('#empty').textContent = tracks.length === 0 && !online ? 'Пока нет скачанных песен. Включи телефон, и они появятся.' : 'Ничего не найдено';
   $('#count').textContent = tracks.length === view.length
-    ? `${tracks.length} песен`
+    ? `${tracks.length} песен${online ? '' : ' · на ПК'}`
     : `${view.length} из ${tracks.length}`;
+}
+
+function refreshDur(key) {
+  const r = lib.tracks[key];
+  const el = r && document.querySelector(`.row[data-k="${CSS.escape(key)}"] .dur`);
+  if (el) el.innerHTML = `${r.local ? '<i class="pc" title="Есть на ПК"></i>' : ''}${fmt(r.duration / 1000)}`;
 }
 
 // Нет обложки — убираем сломанную картинку, остаётся цветная заглушка.
@@ -280,7 +420,7 @@ function markPlaying() {
   const cur = currentTrack();
   document.querySelectorAll('.row.playing').forEach((el) => el.classList.remove('playing'));
   if (!cur) return;
-  const el = document.querySelector(`.row[data-id="${cur.id}"]`);
+  const el = document.querySelector(`.row[data-k="${CSS.escape(cur.key)}"]`);
   if (el) el.classList.add('playing');
 }
 
@@ -296,29 +436,44 @@ function currentTrack() {
 
 function playIndex(i, pushHistory = true) {
   if (i < 0 || i >= queue.length) return;
+  const t = queue[i];
+  if (!canPlay(t)) { toast('Эта песня не скачана — включи телефон'); return; }
   if (pushHistory && qi >= 0) history.push(qi);
   if (history.length > 500) history.shift();
   qi = i;
-  const t = queue[qi];
-  audio.src = url(`/api/tracks/${t.id}/stream`);
+  if (t.local && hasOtto) {
+    playingLocal = true;
+    audio.src = window.otto.localUrl(t.local);
+  } else {
+    playingLocal = false;
+    audio.src = url(`/api/tracks/${t.id}/stream`);
+  }
   wantPlay = true;
   audio.play().catch(() => { /* ошибку обработает событие error */ });
   updateNowPlaying(t);
   markPlaying();
-  store.set('lastId', t.id);
+  store.set('lastKey', t.key);
 }
 
 function setArt(imgEl, src) {
+  if (!src) { imgEl.style.display = 'none'; imgEl.removeAttribute('src'); return; }
   imgEl.style.display = '';
   imgEl.onerror = () => { imgEl.style.display = 'none'; };
   imgEl.src = src;
+}
+
+function nextPlayableAfter(from) {
+  for (let i = from + 1; i < queue.length; i++) if (canPlay(queue[i])) return i;
+  return -1;
 }
 
 function updateNextUp() {
   const el = $('#nextUp');
   if (!queue.length || qi < 0) { el.textContent = ''; return; }
   if (shuffle) { el.textContent = 'Далее: случайный трек'; return; }
-  const n = queue[qi + 1] || (repeat === 'all' ? queue[0] : null);
+  let ni = nextPlayableAfter(qi);
+  if (ni < 0 && repeat === 'all') ni = nextPlayableAfter(-1);
+  const n = ni >= 0 ? queue[ni] : null;
   el.textContent = n ? `Далее: ${n.title}${n.artist ? ' — ' + n.artist : ''}` : 'Это последний трек в очереди';
 }
 
@@ -327,16 +482,17 @@ function updateNowPlaying(t) {
   $('#sideTitle').textContent = t.title;
   $('#sideArtist').textContent = t.artist;
   $('#sideAlbum').textContent = t.album ? `· ${t.album}` : '';
-  setArt($('#sideCover'), artUrl(t, 512));
+  setArt($('#sideCover'), artSrc(t, 512));
   updateNextUp();
   document.title = `${t.title} — Music Otto`;
 
   if ('mediaSession' in navigator) {
+    const art = artSrc(t, 512);
     navigator.mediaSession.metadata = new MediaMetadata({
       title: t.title,
       artist: t.artist,
       album: t.album,
-      artwork: [{ src: artUrl(t, 512), sizes: '512x512', type: 'image/jpeg' }],
+      artwork: art ? [{ src: art, sizes: '512x512', type: 'image/jpeg' }] : [],
     });
   }
 }
@@ -349,18 +505,21 @@ function playFromList(i) {
 }
 
 function randomIndex() {
-  if (queue.length <= 1) return 0;
-  let n;
-  do { n = Math.floor(Math.random() * queue.length); } while (n === qi);
-  return n;
+  const ok = [];
+  queue.forEach((t, i) => { if (i !== qi && canPlay(t)) ok.push(i); });
+  if (!ok.length) return -1;
+  return ok[Math.floor(Math.random() * ok.length)];
 }
 
 function next(auto = false) {
   if (!queue.length) return;
   if (auto && repeat === 'one') { audio.currentTime = 0; audio.play(); return; }
-  if (shuffle) { playIndex(randomIndex()); return; }
-  if (qi + 1 < queue.length) { playIndex(qi + 1); return; }
-  if (repeat === 'all') { playIndex(0); return; }
+  if (shuffle) { const n = randomIndex(); if (n >= 0) { playIndex(n); return; } }
+  else {
+    const n = nextPlayableAfter(qi);
+    if (n >= 0) { playIndex(n); return; }
+    if (repeat === 'all') { const f = nextPlayableAfter(-1); if (f >= 0) { playIndex(f); return; } }
+  }
   if (auto) { wantPlay = false; audio.pause(); } // конец очереди
 }
 
@@ -368,8 +527,8 @@ function prev() {
   if (!queue.length) return;
   if (audio.currentTime > 3) { audio.currentTime = 0; return; }
   if (shuffle && history.length) { playIndex(history.pop(), false); return; }
-  if (qi > 0) playIndex(qi - 1, false);
-  else audio.currentTime = 0;
+  for (let i = qi - 1; i >= 0; i--) if (canPlay(queue[i])) { playIndex(i, false); return; }
+  audio.currentTime = 0;
 }
 
 function userPlay() { wantPlay = true; audio.play().catch(() => {}); }
@@ -390,6 +549,316 @@ function setPlayIcon(playing) {
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
 }
 
+// ---------- скачивание на ПК ----------
+const dl = { queue: [], active: new Map(), total: 0, done: 0 };
+
+function enqueue(keys) {
+  if (!hasOtto) return;
+  for (const k of keys) {
+    const r = lib.tracks[k];
+    if (!r || r.local || r.status !== 'visible' || !r.onPhone) continue;
+    if (dl.queue.includes(k) || dl.active.has(k)) continue;
+    dl.queue.push(k);
+    dl.total++;
+  }
+  pump();
+}
+
+function enqueueMissing() {
+  enqueue(Object.values(lib.tracks).filter((r) => r.status === 'visible' && r.onPhone && !r.local).map((r) => r.key));
+}
+
+function afterOnline() {
+  if (lib.autoSync) enqueueMissing();
+  pump();
+  updateLibUi();
+}
+
+function pump() {
+  while (online && conn && dl.active.size < 2 && dl.queue.length) {
+    const key = dl.queue.shift();
+    const r = lib.tracks[key];
+    if (!r || r.local || r.status !== 'visible' || !r.onPhone) { dl.total--; continue; }
+    runJob(r);
+  }
+  if (!dl.queue.length && !dl.active.size && dl.total > 0) {
+    if (dl.done > 0) toast(`Скачано песен: ${dl.done}`);
+    dl.total = 0; dl.done = 0;
+  }
+  queueUi();
+}
+
+async function runJob(r) {
+  dl.active.set(r.key, { got: 0, total: 0 });
+  let res;
+  try {
+    res = await window.otto.download({
+      key: r.key, title: r.title, artist: r.artist,
+      url: url(`/api/tracks/${r.id}/stream`),
+      artUrl: url(`/api/tracks/${r.id}/art`, '&size=512'),
+    });
+  } catch (e) { res = { error: String(e) }; }
+  dl.active.delete(r.key);
+  const cur = lib.tracks[r.key];
+  if (res.file && cur && cur.status === 'visible') {
+    cur.local = res.file; cur.art = res.art || null; cur.fail = 0;
+    dl.done++;
+    saveLib();
+    refreshDur(r.key);
+  } else if (res.file && hasOtto) {
+    window.otto.removeFiles([res.file, res.art]); // пока качалось, трек скрыли или удалили
+    dl.total--;
+  } else if (res.error === 'cancelled') {
+    dl.total--;
+  } else {
+    r.fail = (r.fail || 0) + 1;
+    if (!online || r.fail < 3) dl.queue.push(r.key);
+    else dl.total--;
+  }
+  pump();
+}
+
+function stopDownloads() {
+  dl.queue = [];
+  for (const k of dl.active.keys()) window.otto.cancelDownload(k);
+  dl.total = dl.active.size;
+  dl.done = 0;
+  toast('Скачивание остановлено');
+  queueUi();
+}
+
+if (hasOtto) {
+  window.otto.onProgress((p) => {
+    const a = dl.active.get(p.key);
+    if (a) { a.got = p.got; a.total = p.total; queueUi(); }
+  });
+}
+
+let uiQueued = false;
+function queueUi() {
+  if (uiQueued) return;
+  uiQueued = true;
+  requestAnimationFrame(() => { uiQueued = false; updateLibUi(); });
+}
+
+function updateLibUi() {
+  const all = Object.values(lib.tracks).filter((r) => r.status === 'visible' && (r.local || r.onPhone));
+  const loc = all.filter((r) => r.local);
+  const bytes = loc.reduce((s, r) => s + (r.size || 0), 0);
+  $('#libStat').textContent = online
+    ? `На ПК: ${loc.length} из ${all.length} песен${loc.length ? ' · ' + fmtSize(bytes) : ''}`
+    : `Телефон не в сети. На ПК: ${loc.length} песен${loc.length ? ' · ' + fmtSize(bytes) : ''}`;
+  const hid = Object.values(lib.tracks).filter((r) => r.status !== 'visible').length;
+  $('#hiddenCount').textContent = hid ? `(${hid})` : '';
+  $('#libDir').textContent = libDir;
+  $('#libDir').title = libDir;
+  $('#optAuto').checked = !!lib.autoSync;
+  $('#dlAll').disabled = !hasOtto;
+
+  const busy = dl.total > 0;
+  $('#libProg').classList.toggle('hidden', !busy);
+  if (busy) {
+    let part = 0;
+    let name = '';
+    for (const [k, a] of dl.active) {
+      if (a.total) part += a.got / a.total;
+      if (!name && lib.tracks[k]) name = lib.tracks[k].title;
+    }
+    $('#libProgBar').style.width = `${Math.min(100, ((dl.done + part) / dl.total) * 100)}%`;
+    $('#libProgText').textContent = `${dl.done} из ${dl.total}${name ? ' · ' + name : ''}${online ? '' : ' · ждёт телефон'}`;
+  }
+}
+
+$('#dlAll').onclick = () => {
+  lib.autoSync = true;
+  saveLib();
+  if (online) {
+    const n = Object.values(lib.tracks).filter((r) => r.status === 'visible' && r.onPhone && !r.local).length;
+    enqueueMissing();
+    toast(n ? `Скачиваю песен: ${n}. Новые будут докачиваться сами.` : 'Все песни уже на ПК. Новые будут докачиваться сами.', 4500);
+  } else {
+    toast('Включи телефон — скачивание начнётся само.', 4500);
+  }
+  updateLibUi();
+};
+$('#dlStop').onclick = stopDownloads;
+$('#optAuto').addEventListener('change', (e) => {
+  lib.autoSync = e.target.checked;
+  saveLib();
+  if (lib.autoSync && online) enqueueMissing();
+});
+$('#dirChange').onclick = async () => {
+  if (!hasOtto) return;
+  const d = await window.otto.chooseDir();
+  if (!d) return;
+  libDir = d;
+  updateLibUi();
+  toast('Новые песни пойдут в эту папку. Уже скачанные останутся на месте.', 4500);
+};
+$('#dirOpen').onclick = () => { if (hasOtto) window.otto.openDir(); };
+
+// ---------- меню ⋮: скачать, скрыть, удалить ----------
+const menuEl = $('#menu');
+
+function closeMenu() {
+  menuEl.classList.add('hidden');
+  document.querySelectorAll('.more.open').forEach((b) => b.classList.remove('open'));
+}
+
+function renderMenu(r, confirmDelete = false) {
+  menuEl.innerHTML = '';
+  const add = (label, fn, cls) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.setAttribute('role', 'menuitem');
+    if (cls) b.className = cls;
+    b.onclick = (e) => { e.stopPropagation(); fn(); };
+    menuEl.appendChild(b);
+  };
+  if (confirmDelete) {
+    const n = document.createElement('div');
+    n.className = 'note';
+    n.textContent = r.local
+      ? 'Файл будет удалён с ПК. На телефоне песня останется.'
+      : 'Песня пропадёт из списка. На телефоне она останется.';
+    menuEl.appendChild(n);
+    add('Да, удалить', () => { closeMenu(); removeTrack(r.key); }, 'danger');
+    add('Отмена', closeMenu);
+    return;
+  }
+  if (!r.local && online && r.onPhone && hasOtto) add('Скачать на ПК', () => { closeMenu(); enqueue([r.key]); toast('Скачиваю…'); });
+  add('Скрыть', () => { closeMenu(); hideTrack(r.key); });
+  menuEl.appendChild(document.createElement('hr'));
+  add('Удалить…', () => { renderMenu(r, true); placeMenu(menuEl._btn); }, 'danger');
+}
+
+function placeMenu(btn) {
+  const b = btn.getBoundingClientRect();
+  const mw = menuEl.offsetWidth;
+  const mh = menuEl.offsetHeight;
+  const x = Math.max(8, Math.min(b.right - mw, window.innerWidth - mw - 8));
+  let y = b.bottom + 4;
+  if (y + mh > window.innerHeight - 8) y = Math.max(8, b.top - mh - 4);
+  menuEl.style.left = `${x}px`;
+  menuEl.style.top = `${y}px`;
+}
+
+function openMenu(btn, key) {
+  closeMenu();
+  const r = lib.tracks[key];
+  if (!r) return;
+  btn.classList.add('open');
+  menuEl._btn = btn;
+  renderMenu(r);
+  menuEl.classList.remove('hidden');
+  placeMenu(btn);
+}
+
+function dropFromQueueJobs(key) {
+  dl.queue = dl.queue.filter((k) => k !== key);
+  if (dl.active.has(key) && hasOtto) window.otto.cancelDownload(key);
+}
+
+function hideTrack(key) {
+  const r = lib.tracks[key];
+  if (!r) return;
+  r.status = 'hidden';
+  r.st = Date.now();
+  dropFromQueueJobs(key);
+  saveLib(true);
+  applyFilter();
+  updateLibUi();
+  toast('Скрыто. Вернуть можно в Настройках → Скрытые и удалённые.', 4500);
+}
+
+async function removeTrack(key) {
+  const r = lib.tracks[key];
+  if (!r) return;
+  const cur = currentTrack();
+  if (cur && cur.key === key && playingLocal) {
+    // Windows не даст удалить файл, пока он играет.
+    wantPlay = false;
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+    playingLocal = false;
+  }
+  dropFromQueueJobs(key);
+  const files = [r.local, r.art].filter(Boolean);
+  if (files.length && hasOtto) await window.otto.removeFiles(files);
+  r.local = null;
+  r.art = null;
+  r.status = 'deleted';
+  r.st = Date.now();
+  saveLib(true);
+  applyFilter();
+  updateLibUi();
+  toast('Удалено. Вернуть можно в Настройках → Скрытые и удалённые.', 4500);
+}
+
+// ---------- скрытые и удалённые ----------
+const dlg = $('#hiddenDlg');
+
+function hiddenRecs() {
+  return Object.values(lib.tracks).filter((r) => r.status !== 'visible').sort((a, b) => (b.st || 0) - (a.st || 0));
+}
+
+function renderHidden() {
+  const items = hiddenRecs();
+  const box = $('#hiddenList');
+  $('#restoreAll').classList.toggle('hidden', items.length === 0);
+  if (!items.length) { box.innerHTML = '<div class="empty-note">Тут пусто — всё на своих местах.</div>'; return; }
+  box.innerHTML = items.map((r) => `
+    <div class="hrow" data-k="${esc(r.key)}">
+      <div class="ht"><div>${esc(r.title)}</div><div class="a">${esc(r.artist)}</div></div>
+      <span class="badge">${r.status === 'deleted' ? 'Удалён' : 'Скрыт'}</span>
+      <button class="ghost" data-restore="1">Вернуть</button>
+    </div>`).join('');
+}
+
+function restore(key) {
+  const r = lib.tracks[key];
+  if (!r) return;
+  const wasDeleted = r.status === 'deleted';
+  if (!r.local && !r.onPhone && online) {
+    delete lib.tracks[key];
+    toast('Этой песни уже нет на телефоне');
+  } else {
+    r.status = 'visible';
+    delete r.st;
+    if (wasDeleted && lib.autoSync && online) enqueue([key]);
+  }
+}
+
+function afterRestore() {
+  saveLib(true);
+  applyFilter();
+  updateLibUi();
+  renderHidden();
+}
+
+function openHidden() {
+  toggleSettings(false);
+  renderHidden();
+  dlg.classList.remove('hidden');
+}
+function closeHidden() { dlg.classList.add('hidden'); }
+
+$('#hiddenBtn').onclick = openHidden;
+$('#hiddenClose').onclick = closeHidden;
+dlg.addEventListener('mousedown', (e) => { if (e.target === dlg) closeHidden(); });
+$('#hiddenList').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-restore]');
+  if (!b) return;
+  restore(b.closest('.hrow').dataset.k);
+  afterRestore();
+});
+$('#restoreAll').onclick = () => {
+  for (const r of hiddenRecs()) restore(r.key);
+  afterRestore();
+  toast('Всё возвращено');
+};
+
 // ---------- события аудио ----------
 audio.addEventListener('play', () => setPlayIcon(true));
 audio.addEventListener('pause', () => setPlayIcon(false));
@@ -404,13 +873,38 @@ audio.addEventListener('timeupdate', () => {
 });
 audio.addEventListener('durationchange', () => { $('#dur').textContent = fmt(audio.duration); });
 audio.addEventListener('error', async () => {
-  if (!audio.getAttribute('src') || lost || !conn) return;
+  const t = currentTrack();
+  if (!t || !audio.getAttribute('src')) return;
+  if (playingLocal) {
+    // Файл на ПК пропал (например, удалён вручную) или повреждён.
+    const ok = !!t.local && hasOtto && await window.otto.exists(t.local);
+    if (!ok) {
+      t.local = null;
+      t.art = null;
+      saveLib();
+      applyFilter();
+      if (online && t.onPhone) {
+        playingLocal = false;
+        const play = wantPlay;
+        audio.src = url(`/api/tracks/${t.id}/stream`);
+        if (play) audio.play().catch(() => {});
+        toast('Файл на ПК не найден, играю с телефона');
+      } else {
+        toast('Файл на ПК не найден');
+        next(true);
+      }
+    } else {
+      toast('Не удалось воспроизвести этот трек');
+    }
+    return;
+  }
+  if (!online || !conn) return;
   try {
     await getJson(`${conn.base}/api/info`, 3000);
     toast('Не удалось воспроизвести этот трек');
   } catch {
     hbFails = 2;
-    onLost();
+    goOffline();
   }
 });
 
@@ -460,8 +954,20 @@ volume.addEventListener('input', () => {
 
 $('#list').addEventListener('click', (e) => {
   const row = e.target.closest('.row');
-  if (row && e.detail === 1) playFromList(Number(row.dataset.i));
+  if (!row) return;
+  const more = e.target.closest('.more');
+  if (more) {
+    e.stopPropagation();
+    if (more.classList.contains('open')) closeMenu(); else openMenu(more, row.dataset.k);
+    return;
+  }
+  if (e.detail === 1) playFromList(Number(row.dataset.i));
 });
+$('#list').addEventListener('scroll', closeMenu, { passive: true });
+document.addEventListener('mousedown', (e) => {
+  if (!menuEl.classList.contains('hidden') && !e.target.closest('#menu, .more')) closeMenu();
+});
+window.addEventListener('resize', closeMenu);
 
 let searchTimer = null;
 $('#search').addEventListener('input', () => {
@@ -470,18 +976,22 @@ $('#search').addEventListener('input', () => {
 });
 
 $('#refreshBtn').onclick = async () => {
-  if (!conn) return;
+  if (!online || !conn) { toast('Телефон не в сети'); return; }
   try {
-    tracks = await getJson(url('/api/tracks', '&refresh=1'), 30000);
+    const list = await getJson(url('/api/tracks', '&refresh=1'), 30000);
+    mergePhone(list);
+    saveLib();
     applyFilter();
+    afterOnline();
     toast(`Список обновлён: ${tracks.length} песен`);
   } catch {
     toast('Не удалось обновить список');
   }
 };
 
+// «Выйти» — сменить телефон. Скачанная музыка остаётся на ПК.
 $('#disconnectBtn').onclick = () => {
-  conn = null; tracks = []; view = []; queue = []; qi = -1;
+  conn = null; online = false; queue = []; qi = -1;
   autoRetry = false;
   store.set('auto', false);
   showConnect();
@@ -540,13 +1050,21 @@ $('#connectBtn').onclick = () => {
   clearTimeout(retryTimer);
   connect($('#host').value, $('#key').value);
 };
+$('#offlineBtn').onclick = () => {
+  autoRetry = false;
+  clearTimeout(retryTimer);
+  const host = parseHost($('#host').value || '');
+  const key = $('#key').value;
+  if (host && /^\d{6}$/.test(key)) { store.set('host', host); store.set('key', key); }
+  enterOffline();
+};
 $('#key').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#connectBtn').click(); });
 $('#host').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#key').focus(); });
 for (const id of ['#host', '#key']) {
   $(id).addEventListener('input', () => { autoRetry = false; clearTimeout(retryTimer); });
 }
 
-(function init() {
+(async function init() {
   const vol = store.get('volume', 80);
   volume.value = vol;
   audio.volume = vol / 100;
@@ -563,7 +1081,19 @@ for (const id of ['#host', '#key']) {
   const key = store.get('key', '');
   $('#host').value = host;
   $('#key').value = key;
-  // Если уже подключались — входим сами и, пока телефон недоступен, пробуем снова и снова.
+
+  if (hasOtto) {
+    try {
+      const r = await window.otto.loadLibrary();
+      libDir = r.dir || '';
+      if (r.data && r.data.tracks) lib = { autoSync: !!r.data.autoSync, tracks: r.data.tracks };
+    } catch { /* начнём с пустой библиотеки */ }
+  }
+  updateLibUi();
+
+  // Есть скачанная музыка — заходим сразу, телефон ищем в фоне.
+  if (localCount() > 0) { enterOffline(); return; }
+  // Иначе, как раньше: ждём телефон на экране подключения.
   if (host && key && store.get('auto', true)) {
     autoRetry = true;
     connect(host, key, true);
@@ -712,13 +1242,14 @@ function toggleSettings(open) {
   const show = open ?? panel.classList.contains('hidden');
   panel.classList.toggle('hidden', !show);
   $('#settingsBtn').setAttribute('aria-expanded', String(show));
+  if (show) updateLibUi();
 }
 $('#settingsBtn').onclick = () => toggleSettings();
 $('#settingsClose').onclick = () => toggleSettings(false);
 document.addEventListener('mousedown', (e) => {
   if (!panel.classList.contains('hidden') && !e.target.closest('#settings, #settingsBtn')) toggleSettings(false);
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleSettings(false); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { toggleSettings(false); closeMenu(); closeHidden(); } });
 
 // Не крутим видео, пока окно свёрнуто.
 document.addEventListener('visibilitychange', () => {

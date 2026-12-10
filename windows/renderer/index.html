@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; connect-src http:; media-src 'self' http:; img-src 'self' http: data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+        content="default-src 'self'; connect-src http: ottofile:; media-src 'self' http: ottofile:; img-src 'self' http: ottofile: data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
   <title>Music Otto</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -31,6 +31,7 @@
         <input id="key" placeholder="••••••" inputmode="numeric" maxlength="6" autocomplete="off">
       </label>
       <button id="connectBtn" class="primary">Подключиться</button>
+      <button id="offlineBtn" class="ghost wide hidden">Продолжить без телефона</button>
       <div id="connectMsg" class="msg"></div>
     </div>
   </div>
@@ -57,7 +58,7 @@
           <input id="search" type="search" placeholder="Поиск" aria-label="Поиск" autocomplete="off">
         </div>
         <span id="count" class="count"></span>
-        <div id="connState" class="pill ok"><i></i><span>Подключено</span></div>
+        <button id="connState" class="pill ok" title="Состояние связи с телефоном"><i></i><span>Подключено</span></button>
         <button id="libBtn" class="ghost" title="Показать или скрыть список песен">Песни</button>
         <button id="refreshBtn" class="ghost" title="Подтянуть новые песни с телефона">Обновить</button>
         <button id="disconnectBtn" class="ghost" title="Отключиться">Выйти</button>
@@ -70,6 +71,18 @@
     <!-- Настройки -->
     <div id="settings" class="settings hidden" role="dialog" aria-label="Настройки">
       <div class="set-head"><span>Настройки</span><button id="settingsClose" class="x" aria-label="Закрыть">✕</button></div>
+
+      <div class="set-group" id="libGroup">
+        <div class="set-label">Музыка на ПК</div>
+        <div class="lib-stat" id="libStat">—</div>
+        <div class="lib-prog hidden" id="libProg"><div class="bar"><i id="libProgBar"></i></div><div class="lib-prog-row"><span id="libProgText"></span><button id="dlStop" class="mini">Остановить</button></div></div>
+        <div class="set-actions">
+          <button id="dlAll" class="primary small">Скачать всё на ПК</button>
+        </div>
+        <label class="switch"><input type="checkbox" id="optAuto"><span class="sw"></span><span>Скачивать новые песни сами</span></label>
+        <div class="lib-dir"><span id="libDir" title=""></span><button id="dirChange" class="mini">Изменить</button><button id="dirOpen" class="mini">Открыть</button></div>
+        <button id="hiddenBtn" class="ghost wide">Скрытые и удалённые<b id="hiddenCount"></b></button>
+      </div>
 
       <div class="set-group">
         <div class="set-label">Тема</div>
@@ -155,6 +168,16 @@
     </footer>
   </div>
 </section>
+
+<div id="menu" class="menu hidden" role="menu"></div>
+
+<div id="hiddenDlg" class="modal hidden" role="dialog" aria-label="Скрытые и удалённые">
+  <div class="modal-card">
+    <div class="set-head"><span>Скрытые и удалённые</span><button id="hiddenClose" class="x" aria-label="Закрыть">✕</button></div>
+    <div id="hiddenList" class="hidden-list"></div>
+    <div class="modal-foot"><button id="restoreAll" class="ghost">Вернуть все</button></div>
+  </div>
+</div>
 
 <div id="toast" class="toast hidden"></div>
 <audio id="audio" preload="auto"></audio>

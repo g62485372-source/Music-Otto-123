@@ -1,5 +1,14 @@
-const { app, BrowserWindow, Menu } = require('electron');
+const { app, BrowserWindow, Menu, protocol, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
+const fs = require('fs');
+const http = require('http');
+const { Readable } = require('stream');
+
+// Локальные файлы (скачанная музыка и обложки) отдаём через свою схему:
+// так работают перемотка (Range) и CORS, а значит и анализатор спектра.
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'ottofile', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
+]);
 
 // Чтобы работали медиа-клавиши клавиатуры (play/pause/next/prev).
 app.commandLine.appendSwitch('enable-features', 'HardwareMediaKeyHandling,MediaSessionService');
@@ -7,6 +16,11 @@ app.commandLine.appendSwitch('enable-features', 'HardwareMediaKeyHandling,MediaS
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let win = null;
+let libDir = '';        // папка с музыкой на ПК
+let coversDir = '';
+let allowedDirs = [];   // текущая и прежние папки музыки
+const downloads = new Map(); // key -> { req, cancelled }
+
 let bonjour = null;
 let browser = null;
 
@@ -55,6 +69,170 @@ function createWindow() {
   win.webContents.once('did-finish-load', startDiscovery);
 }
 
+// ---------- библиотека на ПК ----------
+const dataFile = () => path.join(app.getPath('userData'), 'library.json');
+const configFile = () => path.join(app.getPath('userData'), 'config.json');
+
+function readJson(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+}
+
+function writeJsonAtomic(file, data) {
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(data));
+  fs.renameSync(tmp, file);
+}
+
+function initDirs() {
+  const cfg = readJson(configFile(), {});
+  libDir = cfg.dir || path.join(app.getPath('music'), 'Music Otto');
+  allowedDirs = Array.from(new Set([...(cfg.dirs || []), libDir]));
+  coversDir = path.join(app.getPath('userData'), 'covers');
+  fs.mkdirSync(libDir, { recursive: true });
+  fs.mkdirSync(coversDir, { recursive: true });
+}
+
+function inside(root, file) {
+  const rel = path.relative(root, file);
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function allowed(file) {
+  return typeof file === 'string' && (allowedDirs.some((d) => inside(d, file)) || inside(coversDir, file));
+}
+
+const MIME_EXT = {
+  'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/m4a': 'm4a',
+  'audio/flac': 'flac', 'audio/x-flac': 'flac', 'audio/ogg': 'ogg', 'application/ogg': 'ogg', 'audio/opus': 'opus',
+  'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/aac': 'aac', 'audio/x-ms-wma': 'wma', 'audio/amr': 'amr',
+  'audio/3gpp': '3gp', 'audio/webm': 'webm',
+};
+const EXT_MIME = {
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', flac: 'audio/flac', ogg: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav',
+  aac: 'audio/aac', wma: 'audio/x-ms-wma', amr: 'audio/amr', '3gp': 'audio/3gpp', webm: 'audio/webm', jpg: 'image/jpeg',
+};
+
+function safeName(s) {
+  return String(s || '').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/[. ]+$/g, '').trim().slice(0, 120);
+}
+
+function uniquePath(dir, base, ext) {
+  let p = path.join(dir, `${base}.${ext}`);
+  for (let n = 2; fs.existsSync(p); n++) p = path.join(dir, `${base} (${n}).${ext}`);
+  return p;
+}
+
+function getTo(url, file, onProgress, key) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(url, (res) => {
+      if (res.statusCode !== 200) { res.resume(); reject(new Error('http-' + res.statusCode)); return; }
+      const total = Number(res.headers['content-length']) || 0;
+      let got = 0;
+      const out = fs.createWriteStream(file);
+      res.on('data', (c) => { got += c.length; onProgress && onProgress(got, total); });
+      res.pipe(out);
+      out.on('finish', () => resolve({ type: String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase(), size: got, total }));
+      out.on('error', reject);
+      res.on('error', reject);
+      res.on('aborted', () => reject(new Error('aborted')));
+    });
+    req.setTimeout(20000, () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+    if (key) downloads.set(key, { req });
+  });
+}
+
+function registerLibrary() {
+  ipcMain.handle('lib:load', () => ({ data: readJson(dataFile(), null), dir: libDir }));
+  ipcMain.handle('lib:save', (_e, data) => { try { writeJsonAtomic(dataFile(), data); return true; } catch { return false; } });
+  ipcMain.handle('lib:exists', (_e, file) => { try { return allowed(file) && fs.existsSync(file); } catch { return false; } });
+  ipcMain.handle('lib:openDir', () => shell.openPath(libDir));
+  ipcMain.handle('lib:chooseDir', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Папка для музыки', defaultPath: libDir, properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    libDir = r.filePaths[0];
+    fs.mkdirSync(libDir, { recursive: true });
+    const cfg = readJson(configFile(), {});
+    cfg.dir = libDir;
+    allowedDirs = Array.from(new Set([...allowedDirs, libDir]));
+    cfg.dirs = allowedDirs;
+    writeJsonAtomic(configFile(), cfg);
+    return libDir;
+  });
+  ipcMain.handle('lib:remove', (_e, files) => {
+    for (const f of [].concat(files || [])) {
+      try { if (allowed(f)) fs.unlinkSync(f); } catch { /* уже нет */ }
+    }
+    return true;
+  });
+  ipcMain.handle('lib:cancel', (_e, key) => {
+    const d = downloads.get(key);
+    if (d) { d.cancelled = true; d.req.destroy(); }
+    return true;
+  });
+  // Скачивание одного трека (и обложки). Возвращает { file, art } или { error }.
+  ipcMain.handle('lib:download', async (_e, job) => {
+    const part = path.join(libDir, `.otto-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.part`);
+    try {
+      const res = await getTo(job.url, part, (got, total) => {
+        if (win && !win.isDestroyed()) win.webContents.send('dl:progress', { key: job.key, got, total });
+      }, job.key);
+      const ext = MIME_EXT[res.type] || 'mp3';
+      const base = safeName(job.artist && job.artist !== '<unknown>' ? `${job.artist} - ${job.title}` : job.title) || 'track';
+      const file = uniquePath(libDir, base, ext);
+      fs.renameSync(part, file);
+      let art = null;
+      if (job.artUrl) {
+        try {
+          const cp = path.join(coversDir, `${safeName(job.key).slice(0, 60)}-${Date.now()}.jpg`);
+          const r = await getTo(job.artUrl, cp);
+          if (r.size > 0) art = cp; else fs.unlinkSync(cp);
+        } catch { /* у трека может не быть обложки */ }
+      }
+      return { file, art };
+    } catch (e) {
+      try { fs.unlinkSync(part); } catch { /* нет файла */ }
+      const d = downloads.get(job.key);
+      return { error: d && d.cancelled ? 'cancelled' : String(e.message || e) };
+    } finally {
+      downloads.delete(job.key);
+    }
+  });
+}
+
+function registerFileProtocol() {
+  protocol.handle('ottofile', (request) => {
+    const cors = { 'Access-Control-Allow-Origin': '*' };
+    try {
+      const file = new URL(request.url).searchParams.get('p') || '';
+      if (!allowed(file) || !fs.existsSync(file)) {
+        return new Response('not found', { status: 404, headers: cors });
+      }
+      const size = fs.statSync(file).size;
+      const ext = path.extname(file).slice(1).toLowerCase();
+      const headers = { ...cors, 'Content-Type': EXT_MIME[ext] || 'application/octet-stream', 'Accept-Ranges': 'bytes' };
+      const m = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') || '');
+      let start = 0;
+      let end = size - 1;
+      let status = 200;
+      if (m && (m[1] !== '' || m[2] !== '')) {
+        if (m[1] === '') { start = Math.max(0, size - Number(m[2])); }
+        else { start = Number(m[1]); if (m[2] !== '') end = Math.min(end, Number(m[2])); }
+        if (start > end || start >= size) {
+          return new Response('', { status: 416, headers: { ...headers, 'Content-Range': `bytes */${size}` } });
+        }
+        status = 206;
+        headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+      }
+      headers['Content-Length'] = String(size === 0 ? 0 : end - start + 1);
+      const body = size === 0 ? null : Readable.toWeb(fs.createReadStream(file, { start, end }));
+      return new Response(body, { status, headers });
+    } catch (e) {
+      return new Response('error', { status: 500, headers: cors });
+    }
+  });
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -65,7 +243,7 @@ if (!gotLock) {
       win.focus();
     }
   });
-  app.whenReady().then(createWindow);
+  app.whenReady().then(() => { initDirs(); registerLibrary(); registerFileProtocol(); createWindow(); });
 }
 
 app.on('window-all-closed', () => {
