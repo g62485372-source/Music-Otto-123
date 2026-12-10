@@ -2,6 +2,8 @@
 
 const $ = (s) => document.querySelector(s);
 const audio = $('#audio');
+// Нужно, чтобы анализатор спектра получал звук с телефона (сервер отдаёт CORS-заголовки).
+audio.crossOrigin = 'anonymous';
 
 // ---------- состояние ----------
 let conn = null;          // { base, key, host, name }
@@ -271,7 +273,7 @@ function renderList() {
 // Нет обложки — убираем сломанную картинку, остаётся цветная заглушка.
 document.addEventListener('error', (e) => {
   const el = e.target;
-  if (el && el.tagName === 'IMG' && el.closest('.thumb, .mini-art, .side-art')) el.style.display = 'none';
+  if (el && el.tagName === 'IMG' && el.closest('.thumb, .side-art')) el.style.display = 'none';
 }, true);
 
 function markPlaying() {
@@ -312,18 +314,21 @@ function setArt(imgEl, src) {
   imgEl.src = src;
 }
 
+function updateNextUp() {
+  const el = $('#nextUp');
+  if (!queue.length || qi < 0) { el.textContent = ''; return; }
+  if (shuffle) { el.textContent = 'Далее: случайный трек'; return; }
+  const n = queue[qi + 1] || (repeat === 'all' ? queue[0] : null);
+  el.textContent = n ? `Далее: ${n.title}${n.artist ? ' — ' + n.artist : ''}` : 'Это последний трек в очереди';
+}
+
 function updateNowPlaying(t) {
-  $('#nowTitle').textContent = t.title;
-  $('#nowArtist').textContent = [t.artist, t.album].filter(Boolean).join(' — ');
+  $('#kicker').textContent = 'Сейчас играет';
   $('#sideTitle').textContent = t.title;
   $('#sideArtist').textContent = t.artist;
-  $('#sideAlbum').textContent = t.album;
-  const hue = (t.id * 47) % 360;
-  for (const el of document.querySelectorAll('.mini-art, .side-art')) el.style.setProperty('--h', hue);
-
-  setArt($('#cover'), artUrl(t, 128));
+  $('#sideAlbum').textContent = t.album ? `· ${t.album}` : '';
   setArt($('#sideCover'), artUrl(t, 512));
-  $('#sideGlow').style.backgroundImage = `url("${artUrl(t, 128)}")`;
+  updateNextUp();
   document.title = `${t.title} — Music Otto`;
 
   if ('mediaSession' in navigator) {
@@ -418,12 +423,14 @@ $('#shuffleBtn').onclick = () => {
   shuffle = !shuffle;
   $('#shuffleBtn').classList.toggle('on', shuffle);
   store.set('shuffle', shuffle);
+  updateNextUp();
 };
 
 $('#repeatBtn').onclick = () => {
   repeat = repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off';
   applyRepeatUi();
   store.set('repeat', repeat);
+  updateNextUp();
 };
 
 function applyRepeatUi() {
@@ -550,6 +557,7 @@ for (const id of ['#host', '#key']) {
   repeat = store.get('repeat', 'off');
   applyRepeatUi();
   document.body.classList.add('paused');
+  document.body.classList.toggle('lib-open', store.get('lib', window.innerWidth > 1000));
 
   const host = store.get('host', '');
   const key = store.get('key', '');
@@ -561,3 +569,90 @@ for (const id of ['#host', '#key']) {
     connect(host, key, true);
   }
 })();
+
+// ---------- список песен: показать / скрыть ----------
+$('#libBtn').onclick = () => {
+  const open = document.body.classList.toggle('lib-open');
+  store.set('lib', open);
+  setTimeout(scrollToPlaying, 50);
+};
+
+// ---------- анализатор спектра ----------
+const cv = $('#spectrum');
+const gfx = cv.getContext('2d');
+const BARS = 64;
+const level = new Float32Array(BARS);
+let actx = null;
+let analyser = null;
+let freq = null;
+let barGrad = null;
+
+function initAudioGraph() {
+  if (actx) return;
+  try {
+    actx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = actx.createMediaElementSource(audio);
+    analyser = actx.createAnalyser();
+    analyser.fftSize = 512;
+    analyser.smoothingTimeConstant = 0.78;
+    src.connect(analyser);
+    analyser.connect(actx.destination);
+    freq = new Uint8Array(analyser.frequencyBinCount);
+  } catch {
+    actx = null;
+    analyser = null;
+  }
+}
+
+audio.addEventListener('play', () => {
+  initAudioGraph();
+  if (actx && actx.state === 'suspended') actx.resume().catch(() => {});
+});
+
+function resizeSpectrum() {
+  const r = cv.getBoundingClientRect();
+  const d = window.devicePixelRatio || 1;
+  cv.width = Math.max(1, Math.round(r.width * d));
+  cv.height = Math.max(1, Math.round(r.height * d));
+  barGrad = gfx.createLinearGradient(0, cv.height, 0, 0);
+  barGrad.addColorStop(0, 'rgba(255,255,255,.55)');
+  barGrad.addColorStop(1, 'rgba(255,255,255,.04)');
+}
+window.addEventListener('resize', resizeSpectrum);
+
+function drawSpectrum() {
+  requestAnimationFrame(drawSpectrum);
+  if (document.hidden || $('#player').classList.contains('hidden')) return;
+  if (!barGrad || cv.width < 2) resizeSpectrum();
+
+  const d = window.devicePixelRatio || 1;
+  const w = cv.width;
+  const h = cv.height;
+  gfx.clearRect(0, 0, w, h);
+
+  const playing = !audio.paused && !audio.ended;
+  const live = !!analyser && playing;
+  if (live) analyser.getByteFrequencyData(freq);
+
+  const maxBin = Math.floor((freq ? freq.length : 256) * 0.72);
+  const gap = 5 * d;
+  const margin = 24 * d;
+  const barW = Math.max(1, (w - margin * 2 - gap * (BARS - 1)) / BARS);
+
+  gfx.fillStyle = barGrad;
+  for (let i = 0; i < BARS; i++) {
+    let target = 0.03;
+    if (live) {
+      // логарифмическое распределение: больше баров на низких частотах
+      const lo = Math.floor(Math.pow(i / BARS, 1.7) * maxBin) + 1;
+      const hi = Math.max(lo + 1, Math.floor(Math.pow((i + 1) / BARS, 1.7) * maxBin) + 1);
+      let m = 0;
+      for (let b = lo; b < hi; b++) if (freq[b] > m) m = freq[b];
+      target = Math.max(0.03, (m / 255) * (0.85 + i / BARS * 0.5));
+    }
+    level[i] += (target - level[i]) * (target > level[i] ? 0.55 : 0.12);
+    const bh = Math.min(h * 0.8, Math.pow(level[i], 1.15) * h * 0.74 + 4 * d);
+    gfx.fillRect(margin + i * (barW + gap), h - bh, barW, bh);
+  }
+}
+requestAnimationFrame(drawSpectrum);
