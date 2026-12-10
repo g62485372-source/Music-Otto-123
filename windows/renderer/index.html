@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; connect-src http:; media-src http:; img-src 'self' http: data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+        content="default-src 'self'; connect-src http:; media-src 'self' http:; img-src 'self' http: data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
   <title>Music Otto</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -39,6 +39,7 @@
 <!-- Экран плеера -->
 <section id="player" class="screen hidden">
   <div class="stage-bg">
+    <video id="bgVideo" class="bg-video" muted loop playsinline preload="auto" poster="themes/drawing-poster.jpg" aria-hidden="true"></video>
     <canvas id="spectrum" aria-hidden="true"></canvas>
     <div class="shade"></div>
     <svg class="grain" aria-hidden="true" width="100%" height="100%">
@@ -60,8 +61,43 @@
         <button id="libBtn" class="ghost" title="Показать или скрыть список песен">Песни</button>
         <button id="refreshBtn" class="ghost" title="Подтянуть новые песни с телефона">Обновить</button>
         <button id="disconnectBtn" class="ghost" title="Отключиться">Выйти</button>
+        <button id="settingsBtn" class="ghost sq" title="Настройки" aria-label="Настройки" aria-haspopup="dialog">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h8M18 6h2M4 12h2M12 12h8M4 18h10M20 18h0"/><circle cx="15" cy="6" r="2.2"/><circle cx="9" cy="12" r="2.2"/><circle cx="17" cy="18" r="2.2"/></svg>
+        </button>
       </div>
     </header>
+
+    <!-- Настройки -->
+    <div id="settings" class="settings hidden" role="dialog" aria-label="Настройки">
+      <div class="set-head"><span>Настройки</span><button id="settingsClose" class="x" aria-label="Закрыть">✕</button></div>
+
+      <div class="set-group">
+        <div class="set-label">Тема</div>
+        <div class="themes">
+          <button class="theme-card" data-theme="spectrum" aria-pressed="true">
+            <span class="tp tp-spectrum" aria-hidden="true"><i style="height:35%"></i><i style="height:60%"></i><i style="height:45%"></i><i style="height:80%"></i><i style="height:55%"></i><i style="height:70%"></i><i style="height:40%"></i><i style="height:25%"></i></span>
+            <span>Спектр</span>
+          </button>
+          <button class="theme-card" data-theme="drawing" aria-pressed="false">
+            <span class="tp tp-drawing" aria-hidden="true"></span>
+            <span>Рисунок</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="set-group">
+        <label class="switch"><input type="checkbox" id="optGlass"><span class="sw"></span><span>Стеклянный интерфейс</span></label>
+        <div class="set-sub" id="blurRow"><span>Размытие</span><input type="range" id="optBlur" min="4" max="40" value="22" aria-label="Сила размытия стекла"></div>
+      </div>
+
+      <div class="set-group">
+        <label class="switch"><input type="checkbox" id="optSpectrum" checked><span class="sw"></span><span>Анализатор спектра</span></label>
+      </div>
+
+      <div class="set-group" id="dimRow">
+        <div class="set-sub"><span>Затемнение фона</span><input type="range" id="optDim" min="0" max="85" value="50" aria-label="Затемнение фона"></div>
+      </div>
+    </div>
 
     <div class="mid">
       <section class="stage">

@@ -623,6 +623,7 @@ window.addEventListener('resize', resizeSpectrum);
 function drawSpectrum() {
   requestAnimationFrame(drawSpectrum);
   if (document.hidden || $('#player').classList.contains('hidden')) return;
+  if (document.body.classList.contains('no-spectrum')) return;
   if (!barGrad || cv.width < 2) resizeSpectrum();
 
   const d = window.devicePixelRatio || 1;
@@ -656,3 +657,73 @@ function drawSpectrum() {
   }
 }
 requestAnimationFrame(drawSpectrum);
+
+// ---------- настройки: темы, стекло ----------
+const DEFAULT_SETTINGS = { theme: 'spectrum', glass: false, blur: 22, dim: 50, spectrum: true };
+let settings = { ...DEFAULT_SETTINGS, ...store.get('settings', {}) };
+if (settings.theme !== 'spectrum' && settings.theme !== 'drawing') settings.theme = 'spectrum';
+const bgVideo = $('#bgVideo');
+
+function applySettings() {
+  const b = document.body;
+  b.classList.toggle('theme-spectrum', settings.theme === 'spectrum');
+  b.classList.toggle('theme-drawing', settings.theme === 'drawing');
+  b.classList.toggle('glass', !!settings.glass);
+  b.classList.toggle('no-spectrum', !settings.spectrum);
+  b.style.setProperty('--glass-blur', `${settings.blur}px`);
+  b.style.setProperty('--dim', String(settings.dim / 100));
+
+  // Видео запускаем только в теме «Рисунок», иначе освобождаем ресурсы.
+  if (settings.theme === 'drawing') {
+    if (!bgVideo.getAttribute('src')) bgVideo.src = 'themes/drawing.webm';
+    bgVideo.play().catch(() => {});
+  } else if (bgVideo.getAttribute('src')) {
+    bgVideo.pause();
+    bgVideo.removeAttribute('src');
+    bgVideo.load();
+  }
+
+  document.querySelectorAll('.theme-card').forEach((c) => {
+    c.setAttribute('aria-pressed', String(c.dataset.theme === settings.theme));
+  });
+  $('#optGlass').checked = !!settings.glass;
+  $('#optSpectrum').checked = !!settings.spectrum;
+  $('#optBlur').value = settings.blur;
+  $('#optDim').value = settings.dim;
+  setRange($('#optBlur'), (settings.blur - 4) / 36);
+  setRange($('#optDim'), settings.dim / 85);
+}
+
+function saveSettings() {
+  store.set('settings', settings);
+  applySettings();
+}
+
+document.querySelectorAll('.theme-card').forEach((c) => {
+  c.addEventListener('click', () => { settings.theme = c.dataset.theme; saveSettings(); });
+});
+$('#optGlass').addEventListener('change', (e) => { settings.glass = e.target.checked; saveSettings(); });
+$('#optSpectrum').addEventListener('change', (e) => { settings.spectrum = e.target.checked; saveSettings(); });
+$('#optBlur').addEventListener('input', (e) => { settings.blur = Number(e.target.value); saveSettings(); });
+$('#optDim').addEventListener('input', (e) => { settings.dim = Number(e.target.value); saveSettings(); });
+
+const panel = $('#settings');
+function toggleSettings(open) {
+  const show = open ?? panel.classList.contains('hidden');
+  panel.classList.toggle('hidden', !show);
+  $('#settingsBtn').setAttribute('aria-expanded', String(show));
+}
+$('#settingsBtn').onclick = () => toggleSettings();
+$('#settingsClose').onclick = () => toggleSettings(false);
+document.addEventListener('mousedown', (e) => {
+  if (!panel.classList.contains('hidden') && !e.target.closest('#settings, #settingsBtn')) toggleSettings(false);
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleSettings(false); });
+
+// Не крутим видео, пока окно свёрнуто.
+document.addEventListener('visibilitychange', () => {
+  if (!bgVideo.getAttribute('src')) return;
+  if (document.hidden) bgVideo.pause(); else bgVideo.play().catch(() => {});
+});
+
+applySettings();
