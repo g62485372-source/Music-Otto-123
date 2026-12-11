@@ -9,6 +9,7 @@ const { spawn, execFile } = require('child_process');
 
 const YT_URL = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe';
 const DENO_URL = 'https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip';
+const FFMPEG_URL = 'https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip';
 const DAY = 86400000;
 
 function fetchTo(url, dest, onProgress, hops = 0) {
@@ -41,6 +42,7 @@ function register({ ipcMain, app, getWin, getLibDir, getCoversDir, safeName, uni
   const ytPath = path.join(toolsDir, 'yt-dlp.exe');
   const denoDir = path.join(toolsDir, 'deno');
   const denoPath = path.join(denoDir, 'deno.exe');
+  const ffmpegPath = path.join(toolsDir, 'ffmpeg.exe');
   let child = null;
   let busy = false;
   let cancelled = false;
@@ -73,6 +75,21 @@ function register({ ipcMain, app, getWin, getLibDir, getCoversDir, safeName, uni
     }
   }
 
+  // ffmpeg нужен только для потоков, которые нельзя скачать напрямую (часть песен SoundCloud). Качаем при первой необходимости.
+  async function ensureFfmpeg() {
+    if (fs.existsSync(ffmpegPath)) return true;
+    try {
+      const zip = path.join(toolsDir, 'ffmpeg.zip');
+      state('Скачиваю кодек (один раз, около 100 МБ)…', 0);
+      await fetchTo(FFMPEG_URL, zip, (g, t) => state('Скачиваю кодек (один раз, около 100 МБ)…', t ? Math.round((g / t) * 100) : null));
+      state('Распаковываю кодек…', null);
+      const ps = `Add-Type -AssemblyName System.IO.Compression.FileSystem; $z=[IO.Compression.ZipFile]::OpenRead('${zip}'); $e=$z.Entries | Where-Object { $_.FullName -like '*/bin/ffmpeg.exe' } | Select-Object -First 1; [IO.Compression.ZipFileExtensions]::ExtractToFile($e,'${ffmpegPath}',$true); $z.Dispose()`;
+      await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 240000 });
+      try { fs.unlinkSync(zip); } catch { /* ignore */ }
+    } catch { /* не вышло */ }
+    return fs.existsSync(ffmpegPath);
+  }
+
   async function updateTool() {
     const r = await run(ytPath, ['-U'], { timeout: 120000 });
     try { fs.utimesSync(ytPath, new Date(), new Date()); } catch { /* ignore */ }
@@ -94,7 +111,7 @@ function register({ ipcMain, app, getWin, getLibDir, getCoversDir, safeName, uni
     const args = [
       '--newline', '--no-colors', '--ignore-config', '--no-warnings', '--windows-filenames', '--no-mtime',
       '--no-cache-dir', '--write-thumbnail',
-      '-f', 'bestaudio[ext=m4a]/bestaudio/best',
+      '-f', 'bestaudio[ext=m4a][protocol!*=m3u8]/bestaudio[protocol!*=m3u8]/bestaudio[ext=m4a]/bestaudio/best',
       '-o', path.join(tmpDir, '%(id)s.%(ext)s'),
       '--progress-template', 'download:OTTOP|%(progress._percent_str)s',
       '--print', 'after_move:OTTOJ%(.{id,title,artist,channel,uploader,duration,filepath})j',
@@ -103,6 +120,7 @@ function register({ ipcMain, app, getWin, getLibDir, getCoversDir, safeName, uni
     ];
     if (fs.existsSync(denoPath)) args.push('--js-runtimes', `deno:${denoPath}`);
     args.push('--js-runtimes', `node:${process.execPath}`);
+    if (fs.existsSync(ffmpegPath)) args.push('--ffmpeg-location', ffmpegPath);
     args.push('--', url);
     return args;
   }
@@ -162,6 +180,9 @@ function register({ ipcMain, app, getWin, getLibDir, getCoversDir, safeName, uni
       let added = 0;
       const onItem = (info) => { const it = finishItem(info); if (it) { added++; send('web:item', it); } };
       let r = await runDownload(url, !!job.playlist, onItem);
+      if (!r.items && !cancelled && /ffmpeg|ffprobe/i.test(r.errText) && !fs.existsSync(ffmpegPath)) {
+        if (await ensureFfmpeg()) { state('Скачиваю…', 0); r = await runDownload(url, !!job.playlist, onItem); }
+      }
       if (!r.items && !cancelled) {
         state('Обновляю загрузчик и пробую ещё раз…', null);
         await updateTool();

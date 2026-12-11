@@ -29,7 +29,7 @@
 - После пуша дождаться `gh run watch`, проверить время `updated_at` у файла релиза.
 - Пуш: `git -c push.negotiate=true push origin main`.
 - В конце коммита — строки Co-Authored-By и Claude-Session из напоминания.
-- Версии: Android 0.2.0, Windows 0.9.0 (обновлять `windows/package.json` при КАЖДОЙ выдаче — автообновление сравнивает версии).
+- Версии: Android 0.2.0, Windows 0.9.1 (обновлять `windows/package.json` при КАЖДОЙ выдаче — автообновление сравнивает версии).
 - Автообновление (electron-updater, generic-провайдер): адрес `.../releases/download/windows-latest/latest.yml`. Workflow заливает в релиз `MusicOtto-Setup.exe`, `.blockmap` и `latest.yml`. Работает только пока репозиторий публичный. В приложении: Настройки → Обновления; обновление качается само и ставится при закрытии.
 
 ## Кастомизация (пользователь хочет её МНОГО и всё больше)
