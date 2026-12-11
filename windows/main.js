@@ -18,6 +18,7 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 let win = null;
 let libDir = '';        // папка с музыкой на ПК
 let coversDir = '';
+let bgDir = '';
 let allowedDirs = [];   // текущая и прежние папки музыки
 const downloads = new Map(); // key -> { req, cancelled }
 
@@ -124,6 +125,8 @@ function initDirs() {
   libDir = cfg.dir || path.join(app.getPath('music'), 'Music Otto');
   allowedDirs = Array.from(new Set([...(cfg.dirs || []), libDir]));
   coversDir = path.join(app.getPath('userData'), 'covers');
+  bgDir = path.join(app.getPath('userData'), 'backgrounds');
+  fs.mkdirSync(bgDir, { recursive: true });
   fs.mkdirSync(libDir, { recursive: true });
   fs.mkdirSync(coversDir, { recursive: true });
 }
@@ -134,7 +137,7 @@ function inside(root, file) {
 }
 
 function allowed(file) {
-  return typeof file === 'string' && (allowedDirs.some((d) => inside(d, file)) || inside(coversDir, file));
+  return typeof file === 'string' && (allowedDirs.some((d) => inside(d, file)) || inside(coversDir, file) || inside(bgDir, file));
 }
 
 const MIME_EXT = {
@@ -144,8 +147,9 @@ const MIME_EXT = {
   'audio/3gpp': '3gp', 'audio/webm': 'webm',
 };
 const EXT_MIME = {
+  png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', mp4: 'video/mp4', mkv: 'video/x-matroska', mov: 'video/quicktime',
   mp3: 'audio/mpeg', m4a: 'audio/mp4', flac: 'audio/flac', ogg: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav',
-  aac: 'audio/aac', wma: 'audio/x-ms-wma', amr: 'audio/amr', '3gp': 'audio/3gpp', webm: 'audio/webm', jpg: 'image/jpeg',
+  aac: 'audio/aac', wma: 'audio/x-ms-wma', amr: 'audio/amr', '3gp': 'audio/3gpp', webm: 'video/webm', jpg: 'image/jpeg',
 };
 
 function safeName(s) {
@@ -178,7 +182,39 @@ function getTo(url, file, onProgress, key) {
   });
 }
 
+const BG_EXT = { image: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'], video: ['mp4', 'webm', 'mkv', 'mov'] };
+
+function registerWindowTools() {
+  ipcMain.handle('win:set', (_e, k, v) => {
+    if (!win || win.isDestroyed()) return false;
+    try {
+      if (k === 'top') win.setAlwaysOnTop(!!v);
+      else if (k === 'opacity') win.setOpacity(Math.max(0.3, Math.min(1, Number(v) || 1)));
+      else if (k === 'autostart' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!v });
+    } catch { /* не поддерживается */ }
+    return true;
+  });
+  // Свой фон: копируем выбранный файл в папку приложения, чтобы он не пропал при переносе оригинала.
+  ipcMain.handle('bg:choose', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Свой фон',
+      properties: ['openFile'],
+      filters: [{ name: 'Картинки и видео', extensions: [...BG_EXT.image, ...BG_EXT.video] }],
+    });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const src = r.filePaths[0];
+    const ext = path.extname(src).slice(1).toLowerCase();
+    const kind = BG_EXT.video.includes(ext) ? 'video' : BG_EXT.image.includes(ext) ? 'image' : null;
+    if (!kind) return { error: 'Этот тип файла не поддерживается' };
+    if (fs.statSync(src).size > 400 * 1024 * 1024) return { error: 'Файл больше 400 МБ — выбери поменьше' };
+    const dst = path.join(bgDir, `bg-${Date.now()}.${ext}`);
+    fs.copyFileSync(src, dst);
+    return { path: dst, kind };
+  });
+}
+
 function registerLibrary() {
+  registerWindowTools();
   ipcMain.handle('lib:load', () => ({ data: readJson(dataFile(), null), dir: libDir }));
   ipcMain.handle('lib:save', (_e, data) => { try { writeJsonAtomic(dataFile(), data); return true; } catch { return false; } });
   ipcMain.handle('lib:exists', (_e, file) => { try { return allowed(file) && fs.existsSync(file); } catch { return false; } });

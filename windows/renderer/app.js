@@ -56,6 +56,7 @@ function esc(s) {
 }
 
 function toast(msg, ms = 3000) {
+  try { if (cget('toasts') === false) return; } catch { /* настройки ещё не загружены */ }
   const t = $('#toast');
   t.textContent = msg;
   t.classList.remove('hidden');
@@ -449,10 +450,26 @@ function playIndex(i, pushHistory = true) {
     audio.src = url(`/api/tracks/${t.id}/stream`);
   }
   wantPlay = true;
+  fadeIn();
   audio.play().catch(() => { /* ошибку обработает событие error */ });
   updateNowPlaying(t);
   markPlaying();
   store.set('lastKey', t.key);
+}
+
+let fadeTimer = null;
+function fadeIn() {
+  clearInterval(fadeTimer);
+  const ms = cget('fadeIn');
+  const target = () => volume.value / 100;
+  if (!ms) { audio.volume = target(); return; }
+  const t0 = performance.now();
+  audio.volume = 0;
+  fadeTimer = setInterval(() => {
+    const k = Math.min(1, (performance.now() - t0) / ms);
+    audio.volume = target() * k;
+    if (k >= 1) clearInterval(fadeTimer);
+  }, 50);
 }
 
 function setArt(imgEl, src) {
@@ -484,7 +501,13 @@ function updateNowPlaying(t) {
   $('#sideAlbum').textContent = t.album ? `· ${t.album}` : '';
   setArt($('#sideCover'), artSrc(t, 512));
   updateNextUp();
-  document.title = `${t.title} — Music Otto`;
+  document.title = cget('titleNow') ? `${t.title} — Music Otto` : 'Music Otto';
+  if (cget('notify') && !document.hasFocus() && 'Notification' in window) {
+    try {
+      const art = artSrc(t, 128);
+      new Notification(t.title, { body: t.artist || '', silent: true, icon: art || undefined });
+    } catch { /* уведомления недоступны */ }
+  }
 
   if ('mediaSession' in navigator) {
     const art = artSrc(t, 512);
@@ -1112,29 +1135,37 @@ const cv = $('#spectrum');
 const gfx = cv.getContext('2d');
 const MAX_BARS = 128;
 const level = new Float32Array(MAX_BARS);
+const peak = new Float32Array(MAX_BARS);
 let actx = null;
 let analyser = null;
+let eqNodes = null;
 let freq = null;
-let barGrad = null;
 let accentRgb = '255,255,255';
 
 // Параметры спектра задаются в настройках (см. CUSTOM ниже).
-const spec = { style: 'bars', bars: 64, gain: 1, smooth: 0.78 };
+const spec = { style: 'bars', pos: 'bottom', bars: 64, gain: 1, smooth: 0.78, gap: 5, alpha: 0.55, round: false, peaks: false, outline: false, rgb: '255,255,255' };
 
 function initAudioGraph() {
   if (actx) return;
   try {
     actx = new (window.AudioContext || window.webkitAudioContext)();
     const src = actx.createMediaElementSource(audio);
+    const mk = (type, f, q) => { const n = actx.createBiquadFilter(); n.type = type; n.frequency.value = f; if (q) n.Q.value = q; return n; };
+    eqNodes = { low: mk('lowshelf', 200), mid: mk('peaking', 1000, 0.9), high: mk('highshelf', 4000) };
     analyser = actx.createAnalyser();
     analyser.fftSize = 512;
     analyser.smoothingTimeConstant = spec.smooth;
-    src.connect(analyser);
+    src.connect(eqNodes.low);
+    eqNodes.low.connect(eqNodes.mid);
+    eqNodes.mid.connect(eqNodes.high);
+    eqNodes.high.connect(analyser);
     analyser.connect(actx.destination);
     freq = new Uint8Array(analyser.frequencyBinCount);
+    applyEq();
   } catch {
     actx = null;
     analyser = null;
+    eqNodes = null;
   }
 }
 
@@ -1148,15 +1179,8 @@ function resizeSpectrum() {
   const d = window.devicePixelRatio || 1;
   cv.width = Math.max(1, Math.round(r.width * d));
   cv.height = Math.max(1, Math.round(r.height * d));
-  buildGradient();
 }
 window.addEventListener('resize', resizeSpectrum);
-
-function buildGradient() {
-  barGrad = gfx.createLinearGradient(0, cv.height, 0, 0);
-  barGrad.addColorStop(0, `rgba(${accentRgb},.55)`);
-  barGrad.addColorStop(1, `rgba(${accentRgb},.04)`);
-}
 
 // Значение 0..1 для доли спектра frac (0 — басы, 1 — верха).
 function bandValue(frac, maxBin) {
@@ -1168,13 +1192,78 @@ function bandValue(frac, maxBin) {
   return m / 255;
 }
 
+// Рисует одну «половину» спектра от линии base: dir = 1 вверх, -1 вниз; k — доля высоты.
+function paintSpectrum(base, dir, k, tops, w, h, d) {
+  const N = spec.bars;
+  const margin = 24 * d;
+  const gap = spec.gap * d;
+  const barW = Math.max(1, (w - margin * 2 - gap * (N - 1)) / N);
+  const reach = h * 0.8 * k;
+  const grad = gfx.createLinearGradient(0, base, 0, base - dir * reach);
+  grad.addColorStop(0, `rgba(${spec.rgb},${spec.alpha})`);
+  grad.addColorStop(1, `rgba(${spec.rgb},${Math.max(0.02, spec.alpha * 0.08)})`);
+  gfx.fillStyle = grad;
+  gfx.strokeStyle = `rgba(${spec.rgb},${Math.min(1, spec.alpha + 0.3)})`;
+  gfx.lineWidth = Math.max(1, d * (spec.outline ? 1.5 : 2));
+  const X = (i) => margin + i * (barW + gap) + barW / 2;
+  const Y = (i) => base - dir * tops[i] * k;
+
+  if (spec.style === 'line') {
+    gfx.beginPath();
+    gfx.moveTo(margin, base);
+    for (let i = 0; i < N; i++) {
+      if (i === 0) gfx.lineTo(X(0), Y(0));
+      else gfx.quadraticCurveTo(X(i - 1), Y(i - 1), (X(i - 1) + X(i)) / 2, (Y(i - 1) + Y(i)) / 2);
+    }
+    gfx.lineTo(w - margin, base);
+    gfx.closePath();
+    if (!spec.outline) gfx.fill();
+    gfx.stroke();
+  } else if (spec.style === 'dots') {
+    const r = Math.max(1.5 * d, Math.min(barW / 2, 6 * d));
+    const step = r * 2 + 3 * d;
+    gfx.fillStyle = `rgb(${spec.rgb})`;
+    gfx.strokeStyle = `rgb(${spec.rgb})`;
+    for (let i = 0; i < N; i++) {
+      const cnt = Math.max(1, Math.floor((tops[i] * k) / step));
+      for (let j = 0; j < cnt; j++) {
+        gfx.globalAlpha = Math.min(1, (0.25 + 0.6 * (1 - j / Math.max(cnt, 6))) * (spec.alpha / 0.55));
+        gfx.beginPath();
+        gfx.arc(X(i), base - dir * (r + j * step), r, 0, Math.PI * 2);
+        if (spec.outline) gfx.stroke(); else gfx.fill();
+      }
+    }
+    gfx.globalAlpha = 1;
+  } else {
+    for (let i = 0; i < N; i++) {
+      const bh = tops[i] * k;
+      const x = margin + i * (barW + gap);
+      const y = dir > 0 ? base - bh : base;
+      gfx.beginPath();
+      if (spec.round && gfx.roundRect) gfx.roundRect(x, y, barW, bh, Math.min(barW / 2, 8 * d));
+      else gfx.rect(x, y, barW, bh);
+      if (spec.outline) gfx.stroke(); else gfx.fill();
+    }
+  }
+  if (spec.peaks && spec.style !== 'line') {
+    gfx.fillStyle = `rgba(${spec.rgb},${Math.min(1, spec.alpha + 0.35)})`;
+    for (let i = 0; i < N; i++) {
+      const py = base - dir * (peak[i] * k + 5 * d);
+      gfx.fillRect(margin + i * (barW + gap), dir > 0 ? py : py - 3 * d, barW, 3 * d);
+    }
+  }
+}
+
 function drawSpectrum() {
   requestAnimationFrame(drawSpectrum);
   if (document.hidden || $('#player').classList.contains('hidden')) return;
   if (document.body.classList.contains('no-spectrum')) return;
-  if (!barGrad || cv.width < 2) resizeSpectrum();
-
+  if (cv.width < 2) resizeSpectrum();
+  // высота зоны меняется настройкой — подгоняем холст
+  const r = cv.getBoundingClientRect();
   const d = window.devicePixelRatio || 1;
+  if (Math.abs(cv.height - Math.round(r.height * d)) > 1 || Math.abs(cv.width - Math.round(r.width * d)) > 1) resizeSpectrum();
+
   const w = cv.width;
   const h = cv.height;
   gfx.clearRect(0, 0, w, h);
@@ -1185,11 +1274,7 @@ function drawSpectrum() {
 
   const N = spec.bars;
   const maxBin = Math.floor((freq ? freq.length : 256) * 0.72);
-  const margin = 24 * d;
-  const gap = Math.max(1, (N > 90 ? 3 : 5) * d);
-  const barW = Math.max(1, (w - margin * 2 - gap * (N - 1)) / N);
-  const tops = [];
-
+  const tops = new Float32Array(N);
   for (let i = 0; i < N; i++) {
     let target = 0.03;
     if (live) {
@@ -1198,46 +1283,15 @@ function drawSpectrum() {
       target = Math.max(0.03, bandValue(frac, maxBin) * (0.85 + frac * 0.5) * spec.gain);
     }
     level[i] += (target - level[i]) * (target > level[i] ? 0.55 : 0.12);
-    const bh = Math.min(h * 0.8, Math.pow(level[i], 1.15) * h * 0.74 + 4 * d);
-    tops.push(bh);
+    tops[i] = Math.min(h * 0.8, Math.pow(level[i], 1.15) * h * 0.74 + 4 * d);
+    peak[i] = Math.max(tops[i], peak[i] - h * 0.004);
   }
 
-  gfx.fillStyle = barGrad;
-  gfx.strokeStyle = `rgba(${accentRgb},.8)`;
-  if (spec.style === 'line') {
-    gfx.beginPath();
-    gfx.moveTo(margin, h);
-    for (let i = 0; i < N; i++) {
-      const x = margin + i * (barW + gap) + barW / 2;
-      const y = h - tops[i];
-      if (i === 0) gfx.lineTo(x, y);
-      else {
-        const px = margin + (i - 1) * (barW + gap) + barW / 2;
-        gfx.quadraticCurveTo(px, h - tops[i - 1], (px + x) / 2, (h - tops[i - 1] + y) / 2);
-      }
-    }
-    gfx.lineTo(w - margin, h);
-    gfx.closePath();
-    gfx.fill();
-    gfx.lineWidth = 2 * d;
-    gfx.stroke();
-  } else if (spec.style === 'dots') {
-    const r = Math.max(1.5 * d, Math.min(barW / 2, 6 * d));
-    const step = r * 2 + 3 * d;
-    for (let i = 0; i < N; i++) {
-      const x = margin + i * (barW + gap) + barW / 2;
-      const cnt = Math.max(1, Math.floor(tops[i] / step));
-      for (let k = 0; k < cnt; k++) {
-        gfx.globalAlpha = 0.25 + 0.6 * (1 - k / Math.max(cnt, 6));
-        gfx.beginPath();
-        gfx.arc(x, h - r - k * step, r, 0, Math.PI * 2);
-        gfx.fillStyle = `rgb(${accentRgb})`;
-        gfx.fill();
-      }
-    }
-    gfx.globalAlpha = 1;
+  if (spec.pos === 'center') {
+    paintSpectrum(h / 2, 1, 0.5, tops, w, h, d);
+    paintSpectrum(h / 2, -1, 0.5, tops, w, h, d);
   } else {
-    for (let i = 0; i < N; i++) gfx.fillRect(margin + i * (barW + gap), h - tops[i], barW, tops[i]);
+    paintSpectrum(h, 1, 1, tops, w, h, d);
   }
 }
 requestAnimationFrame(drawSpectrum);
@@ -1246,27 +1300,39 @@ requestAnimationFrame(drawSpectrum);
 const DEFAULT_SETTINGS = { theme: 'spectrum', glass: false, blur: 22, dim: 50, spectrum: true, custom: {} };
 let settings = { ...DEFAULT_SETTINGS, ...store.get('settings', {}) };
 if (!settings.custom || typeof settings.custom !== 'object') settings.custom = {};
-if (settings.theme !== 'spectrum' && settings.theme !== 'drawing') settings.theme = 'spectrum';
+if (!['spectrum', 'drawing', 'custom'].includes(settings.theme)) settings.theme = 'spectrum';
 const bgVideo = $('#bgVideo');
+const bgImg = $('#bgImg');
 
 function applySettings() {
   const b = document.body;
+  const customBg = settings.theme === 'custom' && settings.bgFile && hasOtto;
+  if (settings.theme === 'custom' && !customBg) settings.theme = 'spectrum';
   b.classList.toggle('theme-spectrum', settings.theme === 'spectrum');
-  b.classList.toggle('theme-drawing', settings.theme === 'drawing');
+  b.classList.toggle('theme-drawing', settings.theme === 'drawing' || !!customBg);
+  b.classList.toggle('theme-custom', !!customBg);
   b.classList.toggle('glass', !!settings.glass);
   b.classList.toggle('no-spectrum', !settings.spectrum);
   b.style.setProperty('--glass-blur', `${settings.blur}px`);
   b.style.setProperty('--dim', String(settings.dim / 100));
 
-  // Видео запускаем только в теме «Рисунок», иначе освобождаем ресурсы.
-  if (settings.theme === 'drawing') {
-    if (!bgVideo.getAttribute('src')) bgVideo.src = 'themes/drawing.webm';
+  // Видео/картинку на фоне держим только в темах, где они нужны, иначе освобождаем ресурсы.
+  let want = null;
+  if (settings.theme === 'drawing') want = { kind: 'video', src: 'themes/drawing.webm', poster: 'themes/drawing-poster.jpg' };
+  else if (customBg) want = { kind: settings.bgFile.kind, src: window.otto.localUrl(settings.bgFile.path), poster: '' };
+  if (want && want.kind === 'video') {
+    if (bgVideo.getAttribute('src') !== want.src) {
+      if (want.poster) bgVideo.setAttribute('poster', want.poster); else bgVideo.removeAttribute('poster');
+      bgVideo.src = want.src;
+    }
     bgVideo.play().catch(() => {});
   } else if (bgVideo.getAttribute('src')) {
     bgVideo.pause();
     bgVideo.removeAttribute('src');
     bgVideo.load();
   }
+  if (want && want.kind === 'image') { if (bgImg.getAttribute('src') !== want.src) bgImg.src = want.src; }
+  else if (bgImg.getAttribute('src')) bgImg.removeAttribute('src');
 
   document.querySelectorAll('.theme-card').forEach((c) => {
     c.setAttribute('aria-pressed', String(c.dataset.theme === settings.theme));
@@ -1283,12 +1349,14 @@ function applySettings() {
 function saveSettings() {
   store.set('settings', settings);
   applySettings();
-renderCustom();
-initUpdater();
 }
 
 document.querySelectorAll('.theme-card').forEach((c) => {
-  c.addEventListener('click', () => { settings.theme = c.dataset.theme; saveSettings(); });
+  c.addEventListener('click', () => {
+    if (c.dataset.theme === 'custom' && !settings.bgFile) { ACTIONS.pickBg(); return; }
+    settings.theme = c.dataset.theme;
+    saveSettings();
+  });
 });
 $('#optGlass').addEventListener('change', (e) => { settings.glass = e.target.checked; saveSettings(); });
 $('#optSpectrum').addEventListener('change', (e) => { settings.spectrum = e.target.checked; saveSettings(); });
@@ -1308,6 +1376,7 @@ document.addEventListener('mousedown', (e) => {
   if (!panel.classList.contains('hidden') && !e.target.closest('#settings, #settingsBtn')) toggleSettings(false);
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { toggleSettings(false); closeMenu(); closeHidden(); } });
+$('#setSearch').addEventListener('input', filterSettings);
 
 // Не крутим видео, пока окно свёрнуто.
 document.addEventListener('visibilitychange', () => {
@@ -1316,27 +1385,110 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // ---------- кастомизация ----------
-// Чтобы добавить новую настройку, достаточно дописать строку в CUSTOM и обработать её в applyCustom().
-// type: seg (кнопки выбора) | swatch (цвета) | range (ползунок) | toggle (переключатель)
+// Чтобы добавить новую настройку, достаточно дописать строку в CUSTOM и применить её в applyCustom().
+// type: seg (кнопки выбора) | swatch (цвета, custom:true — ещё и свой цвет) | range (ползунок) | toggle (переключатель)
+//       actions (кнопки: значение — набор настроек или имя действия из ACTIONS)
+const SWATCH_BG = [['#000000', 'Чёрный'], ['#0d0d0f', 'Графит'], ['#0a1020', 'Ночь'], ['#140a1a', 'Слива'], ['#0a1510', 'Лес'], ['#1a0c0c', 'Уголь']];
+const SWATCH_ACCENT = [['#ffffff', 'Белый'], ['#cfcfcf', 'Серебро'], ['#ffd166', 'Янтарь'], ['#ff9f6b', 'Закат'], ['#ffadc7', 'Роза'], ['#d2a8ff', 'Сирень'], ['#7ee0ff', 'Лёд'], ['#b7f5a6', 'Мята']];
+
+const PRESETS = [
+  ['classic', 'Классика', {}],
+  ['neon', 'Неон', { accent: '#7ee0ff', specStyle: 'mirror', specBars: 96, specRound: true, specPeaks: true, specAlpha: 90, cover: 'round', glow: 150 }],
+  ['minimal', 'Минимализм', { density: 'roomy', specStyle: 'line', specArea: 30, glow: 0, cover: 'sharp', showKicker: false, showNextUp: false, showCount: false, titleWeight: '500' }],
+  ['cinema', 'Кинозал', { coverSize: 300, titleSize: 72, specArea: 62, vignette: 60, density: 'compact', listWidth: 360, bgColor: '#05060a' }],
+  ['retro', 'Ретро', { font: 'mono', accent: '#ffd166', textTone: 'warm', specStyle: 'dots', specBars: 48, bgColor: '#140a05', radius: 4, cover: 'sharp' }],
+  ['party', 'Вечеринка', { accent: '#ffadc7', specStyle: 'bars', specBars: 48, specGap: 2, specGain: 150, specPeaks: true, specRound: true, glow: 150, specAlpha: 95 }],
+];
+
 const CUSTOM = [
-  { title: 'Внешний вид', items: [
-    { id: 'accent', type: 'swatch', label: 'Акцент', def: '#ffffff',
-      options: [['#ffffff', 'Белый'], ['#cfcfcf', 'Серебро'], ['#ffd166', 'Янтарь'], ['#7ee0ff', 'Лёд'], ['#b7f5a6', 'Мята'], ['#ffadc7', 'Роза']] },
-    { id: 'scale', type: 'range', label: 'Размер', min: 80, max: 130, step: 5, def: 100, unit: '%' },
-    { id: 'cover', type: 'seg', label: 'Обложка', def: 'square', options: [['square', 'Квадрат'], ['round', 'Круг'], ['hidden', 'Нет']] },
+  { id: 'presets', title: 'Пресеты стиля', items: [
+    { id: '_preset', type: 'actions', label: 'Готовые', options: PRESETS.map(([k, n, v]) => [k, n, v]), reset: true },
+  ] },
+  { id: 'colors', title: 'Цвета', items: [
+    { id: 'accent', type: 'swatch', label: 'Акцент', def: '#ffffff', custom: true, options: SWATCH_ACCENT },
+    { id: 'bgColor', type: 'swatch', label: 'Фон', def: '#000000', custom: true, options: SWATCH_BG },
+    { id: 'textTone', type: 'seg', label: 'Текст', def: 'white', options: [['white', 'Белый'], ['warm', 'Тёплый'], ['cool', 'Холодный']] },
+    { id: 'glow', type: 'range', label: 'Свечение', min: 0, max: 150, step: 10, def: 100, unit: '%' },
+    { id: 'vignette', type: 'range', label: 'Виньетка', min: 0, max: 90, step: 5, def: 0, unit: '%' },
+    { id: 'grain', type: 'range', label: 'Зерно', min: 0, max: 60, step: 2, def: 16, unit: '%' },
+  ] },
+  { id: 'layout', title: 'Размеры и форма', items: [
+    { id: 'scale', type: 'range', label: 'Масштаб', min: 80, max: 140, step: 5, def: 100, unit: '%' },
+    { id: 'font', type: 'seg', label: 'Шрифт', def: 'manrope', options: [['manrope', 'Manrope'], ['segoe', 'Segoe'], ['mono', 'Mono'], ['serif', 'Serif']] },
+    { id: 'titleSize', type: 'range', label: 'Название', min: 24, max: 96, step: 2, def: 60, unit: 'px' },
+    { id: 'titleWeight', type: 'seg', label: 'Толщина', def: '800', options: [['300', 'Тонко'], ['500', 'Средне'], ['800', 'Жирно']] },
+    { id: 'cover', type: 'seg', label: 'Обложка', def: 'square', options: [['square', 'Скруглённая'], ['sharp', 'Острая'], ['round', 'Круг'], ['hidden', 'Нет']] },
+    { id: 'coverSize', type: 'range', label: 'Размер обложки', min: 110, max: 380, step: 10, def: 230, unit: 'px' },
+    { id: 'radius', type: 'range', label: 'Скругления', min: 0, max: 30, step: 2, def: 14, unit: 'px' },
     { id: 'listSide', type: 'seg', label: 'Список', def: 'right', options: [['right', 'Справа'], ['left', 'Слева']] },
+    { id: 'listWidth', type: 'range', label: 'Ширина списка', min: 300, max: 620, step: 20, def: 420, unit: 'px' },
     { id: 'density', type: 'seg', label: 'Плотность', def: 'normal', options: [['compact', 'Плотно'], ['normal', 'Обычно'], ['roomy', 'Свободно']] },
+    { id: 'padX', type: 'range', label: 'Поля', min: 10, max: 90, step: 5, def: 40, unit: 'px' },
   ] },
-  { title: 'Спектр', items: [
+  { id: 'show', title: 'Что показывать', items: [
+    { id: 'showKicker', type: 'toggle', label: 'Надпись «Сейчас играет»', def: true },
+    { id: 'showAlbum', type: 'toggle', label: 'Альбом рядом с исполнителем', def: true },
+    { id: 'showNextUp', type: 'toggle', label: 'Подпись «Далее»', def: true },
+    { id: 'showTime', type: 'toggle', label: 'Время трека', def: true },
+    { id: 'showRowArtist', type: 'toggle', label: 'Исполнитель в списке', def: true },
+    { id: 'showCount', type: 'toggle', label: 'Число песен', def: true },
+    { id: 'showBrand', type: 'toggle', label: 'Название «Music Otto»', def: true },
+    { id: 'showConn', type: 'toggle', label: 'Плашка связи с телефоном', def: true },
+    { id: 'showVol', type: 'toggle', label: 'Ползунок громкости', def: true },
+  ] },
+  { id: 'spectrum', title: 'Спектр', items: [
     { id: 'specStyle', type: 'seg', label: 'Вид', def: 'bars', options: [['bars', 'Столбики'], ['mirror', 'Зеркало'], ['line', 'Волна'], ['dots', 'Точки']] },
+    { id: 'specPos', type: 'seg', label: 'Положение', def: 'bottom', options: [['bottom', 'Снизу'], ['center', 'По центру'], ['top', 'Сверху']] },
+    { id: 'specColor', type: 'swatch', label: 'Цвет', def: 'accent', custom: true, options: [['accent', 'Как акцент'], ...SWATCH_ACCENT.slice(0, 1), ...SWATCH_ACCENT.slice(2)] },
     { id: 'specBars', type: 'range', label: 'Количество', min: 24, max: 128, step: 8, def: 64, unit: '' },
-    { id: 'specGain', type: 'range', label: 'Чувствительность', min: 50, max: 200, step: 10, def: 100, unit: '%' },
+    { id: 'specArea', type: 'range', label: 'Высота зоны', min: 20, max: 100, step: 2, def: 48, unit: '%' },
+    { id: 'specGain', type: 'range', label: 'Чувствительность', min: 50, max: 250, step: 10, def: 100, unit: '%' },
     { id: 'specSmooth', type: 'range', label: 'Плавность', min: 0, max: 95, step: 5, def: 78, unit: '%' },
+    { id: 'specGap', type: 'range', label: 'Просвет', min: 0, max: 12, step: 1, def: 5, unit: 'px' },
+    { id: 'specAlpha', type: 'range', label: 'Яркость', min: 10, max: 100, step: 5, def: 55, unit: '%' },
+    { id: 'specRound', type: 'toggle', label: 'Скруглённые столбики', def: false },
+    { id: 'specPeaks', type: 'toggle', label: 'Падающие «пики»', def: false },
+    { id: 'specOutline', type: 'toggle', label: 'Только контур', def: false },
   ] },
-  { title: 'Поведение', items: [
+  { id: 'eq', title: 'Звук и эквалайзер', items: [
+    { id: '_eq', type: 'actions', label: 'Пресет', options: [
+      ['flat', 'Ровно', { eqBass: 0, eqMid: 0, eqTreble: 0 }], ['bass', 'Бас', { eqBass: 7, eqMid: -1, eqTreble: 1 }],
+      ['vocal', 'Вокал', { eqBass: -2, eqMid: 4, eqTreble: 2 }], ['bright', 'Чётко', { eqBass: -1, eqMid: 1, eqTreble: 6 }]] },
+    { id: 'eqBass', type: 'range', label: 'Басы', min: -12, max: 12, step: 1, def: 0, unit: ' дБ' },
+    { id: 'eqMid', type: 'range', label: 'Середина', min: -12, max: 12, step: 1, def: 0, unit: ' дБ' },
+    { id: 'eqTreble', type: 'range', label: 'Верха', min: -12, max: 12, step: 1, def: 0, unit: ' дБ' },
+    { id: 'speed', type: 'seg', label: 'Скорость', def: '1', options: [['0.75', '0.75×'], ['1', '1×'], ['1.25', '1.25×'], ['1.5', '1.5×'], ['2', '2×']] },
+    { id: 'keepPitch', type: 'toggle', label: 'Сохранять тон при другой скорости', def: true },
+    { id: 'fadeIn', type: 'range', label: 'Плавный старт', min: 0, max: 3000, step: 100, def: 0, unit: ' мс' },
+  ] },
+  { id: 'bg', title: 'Фон', items: [
+    { id: '_bg', type: 'actions', label: 'Свой фон', options: [['pickBg', 'Выбрать файл…', 'pickBg'], ['clearBg', 'Убрать', 'clearBg']] },
+    { id: 'bgBlur', type: 'range', label: 'Размытие', min: 0, max: 30, step: 1, def: 0, unit: 'px' },
+    { id: 'bgBright', type: 'range', label: 'Яркость', min: 40, max: 140, step: 5, def: 100, unit: '%' },
+    { id: 'bgSat', type: 'range', label: 'Насыщенность', min: 0, max: 150, step: 5, def: 100, unit: '%' },
+  ] },
+  { id: 'window', title: 'Окно и поведение', items: [
+    { id: 'onTop', type: 'toggle', label: 'Поверх всех окон', def: false },
+    { id: 'winOpacity', type: 'range', label: 'Прозрачность окна', min: 40, max: 100, step: 5, def: 100, unit: '%' },
+    { id: 'autostart', type: 'toggle', label: 'Запускать вместе с Windows', def: false },
+    { id: 'notify', type: 'toggle', label: 'Уведомление при смене песни', def: false },
+    { id: 'titleNow', type: 'toggle', label: 'Название песни в заголовке окна', def: true },
+    { id: 'toasts', type: 'toggle', label: 'Всплывающие подсказки', def: true },
+    { id: 'reduceMotion', type: 'toggle', label: 'Без анимаций интерфейса', def: false },
     { id: 'autoUpdate', type: 'toggle', label: 'Скачивать обновления сами', def: true },
   ] },
+  { id: 'backup', title: 'Копия настроек', items: [
+    { id: '_backup', type: 'actions', label: 'Перенос', options: [['copy', 'Скопировать', 'copy'], ['paste', 'Вставить', 'paste'], ['resetAll', 'Сбросить всё', 'resetAll']] },
+  ] },
 ];
+
+const FONTS = {
+  manrope: '"Manrope", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
+  segoe: '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
+  mono: '"JetBrains Mono", Consolas, ui-monospace, monospace',
+  serif: 'Georgia, "Times New Roman", serif',
+};
+const TONES = { white: ['#ffffff', '#e8e8e8'], warm: ['#fff4e0', '#efe2cc'], cool: ['#eaf6ff', '#d6e6f2'] };
 
 function cget(id) {
   const v = settings.custom[id];
@@ -1353,13 +1505,47 @@ function hexToRgb(h) {
 }
 
 let lastAuto = null;
+let lastWin = {};
+function winSet(k, v) {
+  if (!hasOtto || !window.otto.winSet || lastWin[k] === v) return;
+  lastWin[k] = v;
+  window.otto.winSet(k, v);
+}
+
+function applyEq() {
+  if (!eqNodes) return;
+  eqNodes.low.gain.value = cget('eqBass');
+  eqNodes.mid.gain.value = cget('eqMid');
+  eqNodes.high.gain.value = cget('eqTreble');
+}
+
 function applyCustom() {
   const b = document.body;
+  const set = (k, v) => b.style.setProperty(k, v);
   const accent = cget('accent');
   accentRgb = hexToRgb(accent);
-  b.style.setProperty('--accent', accent);
-  b.style.setProperty('--accent-rgb', accentRgb);
-  if (barGrad) buildGradient();
+  set('--accent', accent);
+  set('--accent-rgb', accentRgb);
+  set('--bg', cget('bgColor'));
+  const tone = TONES[cget('textTone')] || TONES.white;
+  set('--text', tone[0]);
+  set('--soft', tone[1]);
+  set('--glow', String(cget('glow') / 100));
+  set('--vig', String(cget('vignette') / 100));
+  set('--grain-o', String(cget('grain') / 100));
+  set('--font', FONTS[cget('font')] || FONTS.manrope);
+  set('--title-size', `${cget('titleSize')}px`);
+  set('--title-weight', cget('titleWeight'));
+  set('--cover-size', `${cget('coverSize')}px`);
+  set('--rad', `${cget('radius')}px`);
+  set('--lib-w', `${cget('listWidth')}px`);
+  set('--pad-x', `${cget('padX')}px`);
+  set('--spec-h', `${cget('specArea')}%`);
+  set('--bg-blur', `${cget('bgBlur')}px`);
+  set('--bg-scale', cget('bgBlur') > 0 ? '1.12' : '1');
+  set('--bg-bright', String(cget('bgBright') / 100));
+  set('--bg-sat', String(cget('bgSat') / 100));
+  set('--row-py', { compact: '3px', normal: '6px', roomy: '11px' }[cget('density')] || '6px');
 
   const scale = cget('scale') / 100;
   if (hasOtto && window.otto.setZoom) window.otto.setZoom(scale);
@@ -1367,18 +1553,48 @@ function applyCustom() {
 
   const cover = cget('cover');
   b.classList.toggle('cover-round', cover === 'round');
+  b.classList.toggle('cover-sharp', cover === 'sharp');
   b.classList.toggle('cover-hidden', cover === 'hidden');
   b.classList.toggle('list-left', cget('listSide') === 'left');
-  b.style.setProperty('--row-py', { compact: '3px', normal: '6px', roomy: '11px' }[cget('density')] || '6px');
+  b.classList.toggle('no-anim', !!cget('reduceMotion'));
+  b.classList.toggle('hide-kicker', !cget('showKicker'));
+  b.classList.toggle('hide-album', !cget('showAlbum'));
+  b.classList.toggle('hide-nextup', !cget('showNextUp'));
+  b.classList.toggle('hide-time', !cget('showTime'));
+  b.classList.toggle('hide-rowartist', !cget('showRowArtist'));
+  b.classList.toggle('hide-count', !cget('showCount'));
+  b.classList.toggle('hide-brand', !cget('showBrand'));
+  b.classList.toggle('hide-conn', !cget('showConn'));
+  b.classList.toggle('hide-vol', !cget('showVol'));
+  const pos = cget('specPos');
+  b.classList.toggle('spec-top', pos === 'top');
+  b.classList.toggle('spec-center', pos === 'center');
 
   spec.style = cget('specStyle');
+  spec.pos = pos;
   spec.bars = Math.max(8, Math.min(MAX_BARS, cget('specBars')));
   spec.gain = cget('specGain') / 100;
   spec.smooth = cget('specSmooth') / 100;
+  spec.gap = cget('specGap');
+  spec.alpha = cget('specAlpha') / 100;
+  spec.round = !!cget('specRound');
+  spec.peaks = !!cget('specPeaks');
+  spec.outline = !!cget('specOutline');
+  const sc = cget('specColor');
+  spec.rgb = sc === 'accent' ? accentRgb : hexToRgb(sc);
   if (analyser) analyser.smoothingTimeConstant = spec.smooth;
+  applyEq();
+
+  const speed = Number(cget('speed')) || 1;
+  audio.defaultPlaybackRate = speed;
+  audio.playbackRate = speed;
+  audio.preservesPitch = !!cget('keepPitch');
 
   const auto = !!cget('autoUpdate');
   if (hasOtto && window.otto.updSetAuto && auto !== lastAuto) { lastAuto = auto; window.otto.updSetAuto(auto); }
+  winSet('top', !!cget('onTop'));
+  winSet('opacity', cget('winOpacity') / 100);
+  winSet('autostart', !!cget('autostart'));
 }
 
 function setCustom(id, value) {
@@ -1390,21 +1606,76 @@ function setCustom(id, value) {
 
 function markCustom() {
   document.querySelectorAll('#customRoot [data-cid]').forEach((el) => {
-    const v = String(cget(el.dataset.cid));
-    if (el.dataset.kind === 'btn') el.setAttribute('aria-pressed', String(el.dataset.val === v));
+    if (el.dataset.kind === 'btn') el.setAttribute('aria-pressed', String(el.dataset.val === String(cget(el.dataset.cid))));
   });
 }
 
+// Действия-кнопки (тип actions со строкой вместо набора значений).
+const ACTIONS = {
+  async pickBg() {
+    if (!hasOtto || !window.otto.chooseBackground) { toast('Свой фон выбирается в установленной программе'); return; }
+    const r = await window.otto.chooseBackground();
+    if (!r) return;
+    if (r.error) { toast(r.error, 5000); return; }
+    if (settings.bgFile && settings.bgFile.path !== r.path) window.otto.removeFiles([settings.bgFile.path]);
+    settings.bgFile = { path: r.path, kind: r.kind };
+    settings.theme = 'custom';
+    saveSettings();
+    toast('Фон установлен. Яркость и размытие — ниже.');
+  },
+  clearBg() {
+    if (settings.bgFile && hasOtto) window.otto.removeFiles([settings.bgFile.path]);
+    settings.bgFile = null;
+    if (settings.theme === 'custom') settings.theme = 'spectrum';
+    saveSettings();
+  },
+  async copy() {
+    try { await navigator.clipboard.writeText(JSON.stringify({ otto: 1, custom: settings.custom, glass: settings.glass, blur: settings.blur, dim: settings.dim, spectrum: settings.spectrum })); toast('Настройки скопированы. Вставь их на другом ПК.'); }
+    catch { toast('Не удалось скопировать'); }
+  },
+  async paste() {
+    try {
+      const d = JSON.parse(await navigator.clipboard.readText());
+      if (!d || d.otto !== 1 || typeof d.custom !== 'object') throw new Error('bad');
+      settings.custom = d.custom;
+      for (const k of ['glass', 'blur', 'dim', 'spectrum']) if (d[k] !== undefined) settings[k] = d[k];
+      saveSettings(); renderCustom();
+      toast('Настройки применены');
+    } catch { toast('В буфере нет настроек Music Otto'); }
+  },
+  resetAll() {
+    settings.custom = {};
+    Object.assign(settings, { glass: false, blur: 22, dim: 50, spectrum: true });
+    saveSettings(); renderCustom();
+    toast('Всё сброшено');
+  },
+};
+
 function renderCustom() {
   const root = $('#customRoot');
+  const openSet = new Set(store.get('setOpen', ['presets']));
   root.innerHTML = '';
   for (const g of CUSTOM) {
     const box = document.createElement('div');
-    box.className = 'set-group';
-    box.innerHTML = `<div class="set-label">${esc(g.title)}</div>`;
+    box.className = `set-group coll${openSet.has(g.id) ? ' open' : ''}`;
+    box.dataset.gid = g.id;
+    const head = document.createElement('button');
+    head.className = 'set-label toggle';
+    head.innerHTML = `<span>${esc(g.title)}</span><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    head.setAttribute('aria-expanded', String(openSet.has(g.id)));
+    head.onclick = () => {
+      const o = box.classList.toggle('open');
+      head.setAttribute('aria-expanded', String(o));
+      if (o) openSet.add(g.id); else openSet.delete(g.id);
+      store.set('setOpen', [...openSet]);
+    };
+    box.appendChild(head);
+    const body = document.createElement('div');
+    body.className = 'set-body';
     for (const it of g.items) {
       const row = document.createElement('div');
       row.className = 'cust-row';
+      row.dataset.search = it.label.toLowerCase();
       const label = document.createElement('span');
       label.textContent = it.label;
       row.appendChild(label);
@@ -1417,9 +1688,20 @@ function renderCustom() {
           btn.dataset.cid = it.id; btn.dataset.val = val; btn.dataset.kind = 'btn';
           btn.title = text;
           if (it.type === 'seg') btn.textContent = text;
-          else { btn.className = 'swatch'; btn.style.background = val; btn.setAttribute('aria-label', text); }
+          else {
+            btn.className = 'swatch'; btn.setAttribute('aria-label', text);
+            if (val === 'accent') btn.classList.add('as-accent'); else btn.style.background = val;
+          }
           btn.onclick = () => setCustom(it.id, val);
           wrap.appendChild(btn);
+        }
+        if (it.custom) {
+          const pick = document.createElement('input');
+          pick.type = 'color'; pick.className = 'swatch-pick'; pick.title = 'Свой цвет'; pick.setAttribute('aria-label', 'Свой цвет');
+          const cur = cget(it.id);
+          pick.value = /^#[0-9a-f]{6}$/i.test(cur) ? cur : '#ffffff';
+          pick.addEventListener('input', () => setCustom(it.id, pick.value));
+          wrap.appendChild(pick);
         }
         row.appendChild(wrap);
       } else if (it.type === 'range') {
@@ -1447,17 +1729,56 @@ function renderCustom() {
         cb.checked = !!cget(it.id);
         cb.addEventListener('change', () => setCustom(it.id, cb.checked));
         row.appendChild(lab);
+      } else if (it.type === 'actions') {
+        const wrap = document.createElement('div');
+        wrap.className = 'seg';
+        for (const [key, text, payload] of it.options) {
+          const btn = document.createElement('button');
+          btn.textContent = text;
+          btn.onclick = () => {
+            if (typeof payload === 'string') { ACTIONS[payload](); return; }
+            settings.custom = it.reset ? { ...payload } : { ...settings.custom, ...payload };
+            store.set('settings', settings);
+            applyCustom();
+            renderCustom();
+            toast(`Пресет «${text}»`);
+          };
+          wrap.appendChild(btn);
+        }
+        row.appendChild(wrap);
       }
-      box.appendChild(row);
+      body.appendChild(row);
     }
+    box.appendChild(body);
     root.appendChild(box);
   }
-  const reset = document.createElement('div');
-  reset.className = 'set-group';
-  reset.innerHTML = '<button class="ghost wide" id="custReset">Сбросить внешний вид</button>';
-  root.appendChild(reset);
-  $('#custReset').onclick = () => { settings.custom = {}; store.set('settings', settings); applyCustom(); renderCustom(); };
   markCustom();
+  filterSettings();
+}
+
+// Поиск по настройкам: прячет всё, что не подходит, и раскрывает совпавшие группы.
+function filterSettings() {
+  const q = $('#setSearch').value.trim().toLowerCase();
+  document.querySelectorAll('#setScroll > .set-group, #customRoot > .set-group').forEach((g) => {
+    if (!q) {
+      g.classList.remove('nomatch');
+      g.querySelectorAll('.cust-row').forEach((r) => r.classList.remove('nomatch'));
+      g.classList.remove('searching');
+      return;
+    }
+    if (g.dataset.gid) {
+      let any = false;
+      g.querySelectorAll('.cust-row').forEach((r) => {
+        const m = r.dataset.search.includes(q) || g.querySelector('.set-label span').textContent.toLowerCase().includes(q);
+        r.classList.toggle('nomatch', !m);
+        if (m) any = true;
+      });
+      g.classList.toggle('nomatch', !any);
+      g.classList.toggle('searching', any);
+    } else {
+      g.classList.toggle('nomatch', !g.textContent.toLowerCase().includes(q));
+    }
+  });
 }
 
 // ---------- обновления ----------

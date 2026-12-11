@@ -41,6 +41,7 @@
 <section id="player" class="screen hidden">
   <div class="stage-bg">
     <video id="bgVideo" class="bg-video" muted loop playsinline preload="auto" poster="themes/drawing-poster.jpg" aria-hidden="true"></video>
+    <img id="bgImg" class="bg-video" alt="" aria-hidden="true">
     <canvas id="spectrum" aria-hidden="true"></canvas>
     <div class="shade"></div>
     <svg class="grain" aria-hidden="true" width="100%" height="100%">
@@ -71,6 +72,8 @@
     <!-- Настройки -->
     <div id="settings" class="settings hidden" role="dialog" aria-label="Настройки">
       <div class="set-head"><span>Настройки</span><button id="settingsClose" class="x" aria-label="Закрыть">✕</button></div>
+      <div class="set-tools"><input id="setSearch" type="search" placeholder="Найти настройку…" aria-label="Найти настройку" autocomplete="off"></div>
+      <div id="setScroll">
 
       <div class="set-group" id="libGroup">
         <div class="set-label">Музыка на ПК</div>
@@ -95,6 +98,10 @@
             <span class="tp tp-drawing" aria-hidden="true"></span>
             <span>Рисунок</span>
           </button>
+          <button class="theme-card" data-theme="custom" aria-pressed="false">
+            <span class="tp tp-custom" aria-hidden="true">+</span>
+            <span>Свой фон</span>
+          </button>
         </div>
       </div>
 
@@ -117,6 +124,7 @@
         <div class="set-label">Обновления</div>
         <div class="upd-line" id="updLine">Версия —</div>
         <button id="updBtn" class="primary small">Проверить обновления</button>
+      </div>
       </div>
     </div>
 
