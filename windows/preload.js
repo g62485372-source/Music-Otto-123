@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('otto', {
   updSetAuto: (on) => ipcRenderer.invoke('upd:setAuto', on),
   onUpdState: (cb) => ipcRenderer.on('upd:state', (_e, s) => cb(s)),
   setZoom: (f) => webFrame.setZoomFactor(f),
+  setGlobalKeys: (list) => ipcRenderer.invoke('keys:set', list),
+  onKeyAction: (cb) => ipcRenderer.on('key:action', (_e, id) => cb(id)),
   winSet: (k, v) => ipcRenderer.invoke('win:set', k, v),
   chooseBackground: () => ipcRenderer.invoke('bg:choose'),
   localUrl: (file) => `ottofile://local/?p=${encodeURIComponent(file)}`,

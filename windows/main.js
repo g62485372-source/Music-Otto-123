@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, protocol, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, Menu, protocol, ipcMain, dialog, shell, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -190,9 +190,22 @@ function registerWindowTools() {
     try {
       if (k === 'top') win.setAlwaysOnTop(!!v);
       else if (k === 'opacity') win.setOpacity(Math.max(0.3, Math.min(1, Number(v) || 1)));
+      else if (k === 'fullscreen') win.setFullScreen(!win.isFullScreen());
       else if (k === 'autostart' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!v });
     } catch { /* не поддерживается */ }
     return true;
+  });
+  // Глобальные горячие клавиши (работают при свёрнутом окне).
+  ipcMain.handle('keys:set', (_e, list) => {
+    try { globalShortcut.unregisterAll(); } catch { /* ignore */ }
+    let ok = 0;
+    for (const it of Array.isArray(list) ? list.slice(0, 40) : []) {
+      if (!it || typeof it.accel !== 'string' || typeof it.action !== 'string') continue;
+      try {
+        if (globalShortcut.register(it.accel, () => { if (win && !win.isDestroyed()) win.webContents.send('key:action', it.action); })) ok++;
+      } catch { /* неверная комбинация */ }
+    }
+    return ok;
   });
   // Свой фон: копируем выбранный файл в папку приложения, чтобы он не пропал при переносе оригинала.
   ipcMain.handle('bg:choose', async () => {
@@ -320,6 +333,7 @@ if (!gotLock) {
 
 app.on('window-all-closed', () => {
   clearInterval(updTimer);
+  try { globalShortcut.unregisterAll(); } catch { /* ignore */ }
   try { browser && browser.stop(); } catch (e) {}
   try { bonjour && bonjour.destroy(); } catch (e) {}
   app.quit();

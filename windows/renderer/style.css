@@ -395,3 +395,47 @@ body.no-anim *, body.no-anim *::before, body.no-anim *::after { transition: none
 /* Положение спектра */
 body.spec-top #spectrum { top: 0; bottom: auto; transform: scaleY(-1); }
 body.spec-center #spectrum { top: 50%; bottom: auto; transform: translateY(-50%); }
+
+/* ---------- расширенная кастомизация ---------- */
+.cust-row.full { display: block; }
+.cust-row.full > * + * { margin-top: 10px; }
+.css-help { font-size: 12px; line-height: 1.45; color: var(--muted); }
+.css-snips { flex-wrap: wrap; }
+#userCssBox { width: 100%; box-sizing: border-box; background: rgba(255,255,255,.06); color: var(--text, #fff); border: 1px solid rgba(255,255,255,.14); border-radius: 10px; padding: 10px; font: 12px/1.45 "JetBrains Mono", Consolas, monospace; resize: vertical; }
+.my-add { display: flex; gap: 8px; }
+.my-add input { flex: 1; min-width: 0; background: rgba(255,255,255,.06); color: var(--text, #fff); border: 1px solid rgba(255,255,255,.14); border-radius: 10px; padding: 8px 10px; font: inherit; }
+.my-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.my-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text, #fff); }
+.my-empty { font-size: 12px; }
+button.mini { padding: 5px 9px; font-size: 12px; border-radius: 8px; background: rgba(255,255,255,.1); color: var(--text, #fff); }
+button.mini:hover { background: rgba(255,255,255,.18); }
+.key-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; font-size: 13px; }
+.key-btn { min-width: 118px; padding: 6px 10px; border-radius: 8px; background: rgba(255,255,255,.08); color: var(--text, #fff); font: 12px "JetBrains Mono", monospace; border: 1px solid rgba(255,255,255,.14); }
+.key-btn:hover { background: rgba(255,255,255,.16); }
+
+/* раскладка сцены */
+body.stage-rev .stage { flex-direction: row-reverse; }
+body.stage-col .stage { flex-direction: column; text-align: center; }
+body.stage-h-start .stage { justify-self: start; margin-right: auto; }
+body.stage-h-center .stage { justify-self: center; margin-left: auto; margin-right: auto; }
+body.stage-h-end .stage { justify-self: end; margin-left: auto; }
+body.stage-v-start .stage { align-self: start !important; }
+body.stage-v-center .stage { align-self: center !important; }
+body.stage-v-end .stage { align-self: end !important; }
+body.hide-shuffle #shuffleBtn, body.hide-repeat #repeatBtn { display: none; }
+body.zen header.top, body.zen .lib, body.zen footer.bar { opacity: 0; pointer-events: none; transition: opacity .3s; }
+
+[data-lhide] { display: none !important; }
+
+/* редактор расположения */
+body.layout-edit [data-lblock] { outline: 1px dashed rgba(255,255,255,.35); outline-offset: 3px; cursor: move; user-select: none; touch-action: none; }
+body.layout-edit [data-lblock][data-lsel] { outline: 2px solid var(--accent, #fff); }
+body.layout-edit [data-lhide] { display: block !important; opacity: .3; }
+body.layout-edit * { animation: none !important; }
+#layoutBar { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 9999; background: rgba(18,18,18,.94); border: 1px solid rgba(255,255,255,.2); border-radius: 14px; padding: 12px 16px; color: #fff; width: min(560px, calc(100vw - 24px)); backdrop-filter: blur(12px); box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+#layoutBar .lb-title { font-weight: 700; font-size: 14px; }
+#layoutBar .lb-hint { font-size: 12px; color: #bbb; margin: 4px 0 10px; }
+#layoutBar .lb-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+#layoutBar button { padding: 6px 12px; border-radius: 8px; font-size: 12px; background: rgba(255,255,255,.12); color: #fff; }
+#layoutBar button:disabled { opacity: .35; }
+#layoutBar button.primary { background: #fff; color: #000; margin-left: auto; }

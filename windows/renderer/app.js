@@ -1304,6 +1304,16 @@ if (!['spectrum', 'drawing', 'custom'].includes(settings.theme)) settings.theme 
 const bgVideo = $('#bgVideo');
 const bgImg = $('#bgImg');
 
+// Текущий набор своих настроек (общий или отдельный для темы).
+function cs() {
+  if (!settings.perTheme) return settings.custom;
+  settings.customBy = settings.customBy || {};
+  return (settings.customBy[settings.theme] = settings.customBy[settings.theme] || { ...settings.custom });
+}
+function setAllCustom(o) {
+  if (settings.perTheme) { settings.customBy = settings.customBy || {}; settings.customBy[settings.theme] = o; } else settings.custom = o;
+}
+
 function applySettings() {
   const b = document.body;
   const customBg = settings.theme === 'custom' && settings.bgFile && hasOtto;
@@ -1491,7 +1501,7 @@ const FONTS = {
 const TONES = { white: ['#ffffff', '#e8e8e8'], warm: ['#fff4e0', '#efe2cc'], cool: ['#eaf6ff', '#d6e6f2'] };
 
 function cget(id) {
-  const v = settings.custom[id];
+  const v = cs()[id];
   if (v !== undefined) return v;
   for (const g of CUSTOM) for (const it of g.items) if (it.id === id) return it.def;
   return undefined;
@@ -1598,7 +1608,7 @@ function applyCustom() {
 }
 
 function setCustom(id, value) {
-  settings.custom[id] = value;
+  cs()[id] = value;
   store.set('settings', settings);
   applyCustom();
   markCustom();
@@ -1713,7 +1723,7 @@ function renderCustom() {
         const show = () => { val.textContent = `${inp.value}${it.unit}`; setRange(inp, (inp.value - it.min) / (it.max - it.min)); };
         inp.addEventListener('input', () => {
           show();
-          settings.custom[it.id] = Number(inp.value);
+          cs()[it.id] = Number(inp.value);
           // масштаб применяем только когда ползунок отпущен, иначе он «убегает» из-под курсора
           if (it.id !== 'scale') applyCustom();
         });
@@ -1729,6 +1739,10 @@ function renderCustom() {
         cb.checked = !!cget(it.id);
         cb.addEventListener('change', () => setCustom(it.id, cb.checked));
         row.appendChild(lab);
+      } else if (it.type === 'custom') {
+        row.className = 'cust-row full';
+        row.innerHTML = '';
+        it.render(row);
       } else if (it.type === 'actions') {
         const wrap = document.createElement('div');
         wrap.className = 'seg';
@@ -1737,7 +1751,7 @@ function renderCustom() {
           btn.textContent = text;
           btn.onclick = () => {
             if (typeof payload === 'string') { ACTIONS[payload](); return; }
-            settings.custom = it.reset ? { ...payload } : { ...settings.custom, ...payload };
+            setAllCustom(it.reset ? { ...payload } : { ...cs(), ...payload });
             store.set('settings', settings);
             applyCustom();
             renderCustom();
