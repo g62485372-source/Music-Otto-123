@@ -534,9 +534,23 @@ function randomIndex() {
   return ok[Math.floor(Math.random() * ok.length)];
 }
 
+const playNext = []; // ключи песен, поставленных «играть следующей»
+function playNextQueued() {
+  while (playNext.length) {
+    const r = lib.tracks[playNext.shift()];
+    if (!r || !canPlay(r)) continue;
+    let i = queue.findIndex((t) => t.key === r.key);
+    if (i < 0) { queue.push(r); i = queue.length - 1; }
+    playIndex(i);
+    return true;
+  }
+  return false;
+}
+
 function next(auto = false) {
-  if (!queue.length) return;
+  if (!queue.length && !playNext.length) return;
   if (auto && repeat === 'one') { audio.currentTime = 0; audio.play(); return; }
+  if (playNextQueued()) return;
   if (shuffle) { const n = randomIndex(); if (n >= 0) { playIndex(n); return; } }
   else {
     const n = nextPlayableAfter(qi);
@@ -750,6 +764,7 @@ function renderMenu(r, confirmDelete = false) {
     return;
   }
   if (!r.local && online && r.onPhone && hasOtto) add('Скачать на ПК', () => { closeMenu(); enqueue([r.key]); toast('Скачиваю…'); });
+  if (canPlay(r)) add('Играть следующей', () => { closeMenu(); playNext.push(r.key); toast(`Следующей: ${r.title}`); });
   add('Скрыть', () => { closeMenu(); hideTrack(r.key); });
   menuEl.appendChild(document.createElement('hr'));
   add('Удалить…', () => { renderMenu(r, true); placeMenu(menuEl._btn); }, 'danger');
