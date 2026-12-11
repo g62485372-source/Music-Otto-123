@@ -328,7 +328,11 @@ if (!gotLock) {
       win.focus();
     }
   });
-  app.whenReady().then(() => { initDirs(); registerLibrary(); registerFileProtocol(); createWindow(); });
+  app.whenReady().then(() => {
+    initDirs(); registerLibrary(); registerFileProtocol();
+    require('./webdl').register({ ipcMain, app, getWin: () => win, getLibDir: () => libDir, getCoversDir: () => coversDir, safeName, uniquePath });
+    createWindow();
+  });
 }
 
 app.on('window-all-closed', () => {

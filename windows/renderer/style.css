@@ -439,3 +439,9 @@ body.layout-edit * { animation: none !important; }
 #layoutBar button { padding: 6px 12px; border-radius: 8px; font-size: 12px; background: rgba(255,255,255,.12); color: #fff; }
 #layoutBar button:disabled { opacity: .35; }
 #layoutBar button.primary { background: #fff; color: #000; margin-left: auto; }
+
+/* скачивание из интернета */
+.web-row { display: flex; gap: 8px; margin-top: 10px; }
+.web-row input { flex: 1; min-width: 0; background: rgba(255,255,255,.06); color: var(--text, #fff); border: 1px solid rgba(255,255,255,.14); border-radius: 10px; padding: 9px 10px; font: inherit; }
+.web-note { font-size: 12px; color: var(--muted); margin: 10px 0; line-height: 1.4; }
+#webProgBar.indef { animation: none; opacity: .5; }
