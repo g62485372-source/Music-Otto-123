@@ -36,13 +36,15 @@
     const u = url.value.trim();
     if (!u) { toast('Сначала вставь ссылку'); url.focus(); return; }
     setBusy(true);
-    const r = await window.otto.webDownload({ url: u, playlist: $('#webList').checked });
+    const r = await window.otto.webDownload({ url: u, playlist: $('#webList').checked, proxy: $('#webProxy').value.trim() });
     setBusy(false);
     if (r.ok) { url.value = ''; toast(r.added > 1 ? `Скачано песен: ${r.added}` : 'Песня скачана и добавлена в список', 4000); }
     else if (r.cancelled) toast('Остановлено');
     else toast(r.error || 'Не получилось скачать', 7000);
   }
 
+  try { $('#webProxy').value = localStorage.getItem('webProxy') || ''; } catch { /* ignore */ }
+  $('#webProxy').addEventListener('change', () => { try { localStorage.setItem('webProxy', $('#webProxy').value.trim()); } catch { /* ignore */ } });
   go.onclick = start;
   url.addEventListener('keydown', (e) => { if (e.key === 'Enter') start(); });
   $('#webStop').onclick = () => window.otto.webCancel();

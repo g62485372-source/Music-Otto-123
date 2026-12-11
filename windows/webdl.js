@@ -96,6 +96,23 @@ function register({ ipcMain, app, getWin, getLibDir, getCoversDir, safeName, uni
     return r;
   }
 
+  // Системный прокси Windows (его ставят многие VPN) в виде адреса, понятного yt-dlp.
+  async function systemProxy() {
+    const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+    const en = await run('reg.exe', ['query', key, '/v', 'ProxyEnable'], { timeout: 8000 });
+    if (!/0x1\b/.test(en.stdout)) return '';
+    const sv = await run('reg.exe', ['query', key, '/v', 'ProxyServer'], { timeout: 8000 });
+    const m = /ProxyServer\s+REG_SZ\s+(.+)/.exec(sv.stdout);
+    if (!m) return '';
+    const parts = m[1].trim().split(';');
+    const pick = (p) => parts.map((x) => x.trim()).find((x) => x.toLowerCase().startsWith(p + '='));
+    let v = pick('https') || pick('http');
+    if (v) return 'http://' + v.slice(v.indexOf('=') + 1);
+    v = pick('socks');
+    if (v) return 'socks5://' + v.slice(v.indexOf('=') + 1);
+    return /^[\w.-]+:\d+$/.test(parts[0].trim()) ? 'http://' + parts[0].trim() : '';
+  }
+
   function splitMeta(info) {
     let title = String(info.title || '').trim() || 'Без названия';
     let artist = String(info.artist || '').split(',')[0].trim();
@@ -107,7 +124,7 @@ function register({ ipcMain, app, getWin, getLibDir, getCoversDir, safeName, uni
     return { title, artist: artist || '<unknown>' };
   }
 
-  function baseArgs(url, playlist) {
+  function baseArgs(url, playlist, proxy) {
     const args = [
       '--newline', '--no-colors', '--ignore-config', '--no-warnings', '--windows-filenames', '--no-mtime',
       '--no-cache-dir', '--write-thumbnail',
@@ -120,17 +137,18 @@ function register({ ipcMain, app, getWin, getLibDir, getCoversDir, safeName, uni
     ];
     if (fs.existsSync(denoPath)) args.push('--js-runtimes', `deno:${denoPath}`);
     args.push('--js-runtimes', `node:${process.execPath}`);
+    if (typeof proxy === 'string') args.push('--proxy', proxy);
     if (fs.existsSync(ffmpegPath)) args.push('--ffmpeg-location', ffmpegPath);
     args.push('--', url);
     return args;
   }
 
-  function runDownload(url, playlist, onItem) {
+  function runDownload(url, playlist, onItem, proxy) {
     return new Promise((resolve) => {
       let items = 0;
       let errText = '';
       let buf = '';
-      child = spawn(ytPath, baseArgs(url, playlist), { windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+      child = spawn(ytPath, baseArgs(url, playlist, proxy), { windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
       const onLine = (line) => {
         line = line.trim();
         if (line.startsWith('OTTOP|')) { const p = parseFloat(line.slice(6)); if (isFinite(p)) state('Скачиваю…', Math.round(p)); }
@@ -179,7 +197,15 @@ function register({ ipcMain, app, getWin, getLibDir, getCoversDir, safeName, uni
       state('Скачиваю…', 0);
       let added = 0;
       const onItem = (info) => { const it = finishItem(info); if (it) { added++; send('web:item', it); } };
-      let r = await runDownload(url, !!job.playlist, onItem);
+      const own = String(job.proxy || '').trim();
+      let r = await runDownload(url, !!job.playlist, onItem, own || undefined);
+      // Ошибки соединения (часто из-за системного прокси от VPN): пробуем прокси из Windows, потом напрямую.
+      if (!r.items && !cancelled && !own && /SSL|WRONG_VERSION|proxy|Unable to download|timed out|Connection/i.test(r.errText)) {
+        state('Пробую другой способ соединения…', null);
+        const sp = await systemProxy().catch(() => '');
+        if (sp) r = await runDownload(url, !!job.playlist, onItem, sp);
+        if (!r.items && !cancelled) r = await runDownload(url, !!job.playlist, onItem, '');
+      }
       if (!r.items && !cancelled && /ffmpeg|ffprobe/i.test(r.errText) && !fs.existsSync(ffmpegPath)) {
         if (await ensureFfmpeg()) { state('Скачиваю…', 0); r = await runDownload(url, !!job.playlist, onItem); }
       }
