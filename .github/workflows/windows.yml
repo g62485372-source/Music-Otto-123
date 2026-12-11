@@ -43,4 +43,5 @@ jobs:
           gh release view windows-latest >/dev/null 2>&1 \
             || gh release create windows-latest --title "Windows installer (latest)" \
                  --notes "Автоматическая сборка последней версии программы для Windows 10/11."
-          gh release upload windows-latest dist/MusicOtto-Setup.exe --clobber
+          gh release upload windows-latest dist/MusicOtto-Setup.exe dist/MusicOtto-Setup.exe.blockmap --clobber
+          gh release upload windows-latest dist/latest.yml --clobber

@@ -49,6 +49,42 @@ function startDiscovery() {
   }
 }
 
+// ---------- автообновление ----------
+// Новая версия скачивается сама в фоне и ставится при закрытии приложения.
+let updater = null;
+let updTimer = null;
+const upd = { state: 'idle', version: '', percent: 0, error: '' };
+
+function sendUpd(patch) {
+  Object.assign(upd, patch);
+  if (win && !win.isDestroyed()) win.webContents.send('upd:state', { ...upd, current: app.getVersion() });
+}
+
+function setupUpdater() {
+  if (!app.isPackaged) { sendUpd({ state: 'dev' }); return; }
+  try { ({ autoUpdater: updater } = require('electron-updater')); } catch (e) { sendUpd({ state: 'dev' }); return; }
+  updater.autoDownload = true;
+  updater.autoInstallOnAppQuit = true;
+  updater.on('checking-for-update', () => sendUpd({ state: 'checking', error: '' }));
+  updater.on('update-available', (i) => sendUpd({ state: 'downloading', version: i.version, percent: 0 }));
+  updater.on('update-not-available', () => sendUpd({ state: 'latest' }));
+  updater.on('download-progress', (p) => sendUpd({ state: 'downloading', percent: Math.round(p.percent || 0) }));
+  updater.on('update-downloaded', (i) => sendUpd({ state: 'ready', version: i.version, percent: 100 }));
+  updater.on('error', (e) => sendUpd({ state: 'error', error: String((e && e.message) || e).slice(0, 160) }));
+  setTimeout(checkUpdates, 8000);
+  updTimer = setInterval(checkUpdates, 6 * 60 * 60 * 1000);
+}
+
+function checkUpdates() {
+  if (!updater || ['checking', 'downloading', 'ready'].includes(upd.state)) return;
+  updater.checkForUpdates().catch(() => { /* ошибку покажет событие error */ });
+}
+
+ipcMain.handle('upd:state', () => ({ ...upd, current: app.getVersion() }));
+ipcMain.handle('upd:check', () => { checkUpdates(); return true; });
+ipcMain.handle('upd:install', () => { if (updater && upd.state === 'ready') updater.quitAndInstall(true, true); return true; });
+ipcMain.handle('upd:setAuto', (_e, on) => { if (updater) updater.autoDownload = !!on; return true; });
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1100,
@@ -66,7 +102,7 @@ function createWindow() {
   });
   Menu.setApplicationMenu(null);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  win.webContents.once('did-finish-load', startDiscovery);
+  win.webContents.once('did-finish-load', () => { startDiscovery(); setupUpdater(); });
 }
 
 // ---------- библиотека на ПК ----------
@@ -247,6 +283,7 @@ if (!gotLock) {
 }
 
 app.on('window-all-closed', () => {
+  clearInterval(updTimer);
   try { browser && browser.stop(); } catch (e) {}
   try { bonjour && bonjour.destroy(); } catch (e) {}
   app.quit();

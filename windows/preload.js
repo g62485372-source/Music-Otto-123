@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 contextBridge.exposeInMainWorld('otto', {
   onPhoneUp: (cb) => ipcRenderer.on('phone-up', (_e, p) => cb(p)),
@@ -13,5 +13,12 @@ contextBridge.exposeInMainWorld('otto', {
   download: (job) => ipcRenderer.invoke('lib:download', job),
   cancelDownload: (key) => ipcRenderer.invoke('lib:cancel', key),
   onProgress: (cb) => ipcRenderer.on('dl:progress', (_e, p) => cb(p)),
+  // обновления и масштаб
+  updState: () => ipcRenderer.invoke('upd:state'),
+  updCheck: () => ipcRenderer.invoke('upd:check'),
+  updInstall: () => ipcRenderer.invoke('upd:install'),
+  updSetAuto: (on) => ipcRenderer.invoke('upd:setAuto', on),
+  onUpdState: (cb) => ipcRenderer.on('upd:state', (_e, s) => cb(s)),
+  setZoom: (f) => webFrame.setZoomFactor(f),
   localUrl: (file) => `ottofile://local/?p=${encodeURIComponent(file)}`,
 });

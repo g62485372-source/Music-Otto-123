@@ -1110,12 +1110,16 @@ $('#libBtn').onclick = () => {
 // ---------- анализатор спектра ----------
 const cv = $('#spectrum');
 const gfx = cv.getContext('2d');
-const BARS = 64;
-const level = new Float32Array(BARS);
+const MAX_BARS = 128;
+const level = new Float32Array(MAX_BARS);
 let actx = null;
 let analyser = null;
 let freq = null;
 let barGrad = null;
+let accentRgb = '255,255,255';
+
+// Параметры спектра задаются в настройках (см. CUSTOM ниже).
+const spec = { style: 'bars', bars: 64, gain: 1, smooth: 0.78 };
 
 function initAudioGraph() {
   if (actx) return;
@@ -1124,7 +1128,7 @@ function initAudioGraph() {
     const src = actx.createMediaElementSource(audio);
     analyser = actx.createAnalyser();
     analyser.fftSize = 512;
-    analyser.smoothingTimeConstant = 0.78;
+    analyser.smoothingTimeConstant = spec.smooth;
     src.connect(analyser);
     analyser.connect(actx.destination);
     freq = new Uint8Array(analyser.frequencyBinCount);
@@ -1144,11 +1148,25 @@ function resizeSpectrum() {
   const d = window.devicePixelRatio || 1;
   cv.width = Math.max(1, Math.round(r.width * d));
   cv.height = Math.max(1, Math.round(r.height * d));
-  barGrad = gfx.createLinearGradient(0, cv.height, 0, 0);
-  barGrad.addColorStop(0, 'rgba(255,255,255,.55)');
-  barGrad.addColorStop(1, 'rgba(255,255,255,.04)');
+  buildGradient();
 }
 window.addEventListener('resize', resizeSpectrum);
+
+function buildGradient() {
+  barGrad = gfx.createLinearGradient(0, cv.height, 0, 0);
+  barGrad.addColorStop(0, `rgba(${accentRgb},.55)`);
+  barGrad.addColorStop(1, `rgba(${accentRgb},.04)`);
+}
+
+// Значение 0..1 для доли спектра frac (0 — басы, 1 — верха).
+function bandValue(frac, maxBin) {
+  const n = freq.length;
+  const lo = Math.floor(Math.pow(frac, 1.7) * maxBin) + 1;
+  const hi = Math.max(lo + 1, Math.floor(Math.pow(Math.min(1, frac + 1 / spec.bars), 1.7) * maxBin) + 1);
+  let m = 0;
+  for (let b = lo; b < hi && b < n; b++) if (freq[b] > m) m = freq[b];
+  return m / 255;
+}
 
 function drawSpectrum() {
   requestAnimationFrame(drawSpectrum);
@@ -1165,32 +1183,69 @@ function drawSpectrum() {
   const live = !!analyser && playing;
   if (live) analyser.getByteFrequencyData(freq);
 
+  const N = spec.bars;
   const maxBin = Math.floor((freq ? freq.length : 256) * 0.72);
-  const gap = 5 * d;
   const margin = 24 * d;
-  const barW = Math.max(1, (w - margin * 2 - gap * (BARS - 1)) / BARS);
+  const gap = Math.max(1, (N > 90 ? 3 : 5) * d);
+  const barW = Math.max(1, (w - margin * 2 - gap * (N - 1)) / N);
+  const tops = [];
 
-  gfx.fillStyle = barGrad;
-  for (let i = 0; i < BARS; i++) {
+  for (let i = 0; i < N; i++) {
     let target = 0.03;
     if (live) {
-      // логарифмическое распределение: больше баров на низких частотах
-      const lo = Math.floor(Math.pow(i / BARS, 1.7) * maxBin) + 1;
-      const hi = Math.max(lo + 1, Math.floor(Math.pow((i + 1) / BARS, 1.7) * maxBin) + 1);
-      let m = 0;
-      for (let b = lo; b < hi; b++) if (freq[b] > m) m = freq[b];
-      target = Math.max(0.03, (m / 255) * (0.85 + i / BARS * 0.5));
+      // зеркальный вид: басы в центре, верха по краям
+      const frac = spec.style === 'mirror' ? Math.abs((2 * i) / (N - 1) - 1) : i / N;
+      target = Math.max(0.03, bandValue(frac, maxBin) * (0.85 + frac * 0.5) * spec.gain);
     }
     level[i] += (target - level[i]) * (target > level[i] ? 0.55 : 0.12);
     const bh = Math.min(h * 0.8, Math.pow(level[i], 1.15) * h * 0.74 + 4 * d);
-    gfx.fillRect(margin + i * (barW + gap), h - bh, barW, bh);
+    tops.push(bh);
+  }
+
+  gfx.fillStyle = barGrad;
+  gfx.strokeStyle = `rgba(${accentRgb},.8)`;
+  if (spec.style === 'line') {
+    gfx.beginPath();
+    gfx.moveTo(margin, h);
+    for (let i = 0; i < N; i++) {
+      const x = margin + i * (barW + gap) + barW / 2;
+      const y = h - tops[i];
+      if (i === 0) gfx.lineTo(x, y);
+      else {
+        const px = margin + (i - 1) * (barW + gap) + barW / 2;
+        gfx.quadraticCurveTo(px, h - tops[i - 1], (px + x) / 2, (h - tops[i - 1] + y) / 2);
+      }
+    }
+    gfx.lineTo(w - margin, h);
+    gfx.closePath();
+    gfx.fill();
+    gfx.lineWidth = 2 * d;
+    gfx.stroke();
+  } else if (spec.style === 'dots') {
+    const r = Math.max(1.5 * d, Math.min(barW / 2, 6 * d));
+    const step = r * 2 + 3 * d;
+    for (let i = 0; i < N; i++) {
+      const x = margin + i * (barW + gap) + barW / 2;
+      const cnt = Math.max(1, Math.floor(tops[i] / step));
+      for (let k = 0; k < cnt; k++) {
+        gfx.globalAlpha = 0.25 + 0.6 * (1 - k / Math.max(cnt, 6));
+        gfx.beginPath();
+        gfx.arc(x, h - r - k * step, r, 0, Math.PI * 2);
+        gfx.fillStyle = `rgb(${accentRgb})`;
+        gfx.fill();
+      }
+    }
+    gfx.globalAlpha = 1;
+  } else {
+    for (let i = 0; i < N; i++) gfx.fillRect(margin + i * (barW + gap), h - tops[i], barW, tops[i]);
   }
 }
 requestAnimationFrame(drawSpectrum);
 
 // ---------- настройки: темы, стекло ----------
-const DEFAULT_SETTINGS = { theme: 'spectrum', glass: false, blur: 22, dim: 50, spectrum: true };
+const DEFAULT_SETTINGS = { theme: 'spectrum', glass: false, blur: 22, dim: 50, spectrum: true, custom: {} };
 let settings = { ...DEFAULT_SETTINGS, ...store.get('settings', {}) };
+if (!settings.custom || typeof settings.custom !== 'object') settings.custom = {};
 if (settings.theme !== 'spectrum' && settings.theme !== 'drawing') settings.theme = 'spectrum';
 const bgVideo = $('#bgVideo');
 
@@ -1220,6 +1275,7 @@ function applySettings() {
   $('#optSpectrum').checked = !!settings.spectrum;
   $('#optBlur').value = settings.blur;
   $('#optDim').value = settings.dim;
+  applyCustom();
   setRange($('#optBlur'), (settings.blur - 4) / 36);
   setRange($('#optDim'), settings.dim / 85);
 }
@@ -1227,6 +1283,8 @@ function applySettings() {
 function saveSettings() {
   store.set('settings', settings);
   applySettings();
+renderCustom();
+initUpdater();
 }
 
 document.querySelectorAll('.theme-card').forEach((c) => {
@@ -1257,4 +1315,178 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) bgVideo.pause(); else bgVideo.play().catch(() => {});
 });
 
+// ---------- кастомизация ----------
+// Чтобы добавить новую настройку, достаточно дописать строку в CUSTOM и обработать её в applyCustom().
+// type: seg (кнопки выбора) | swatch (цвета) | range (ползунок) | toggle (переключатель)
+const CUSTOM = [
+  { title: 'Внешний вид', items: [
+    { id: 'accent', type: 'swatch', label: 'Акцент', def: '#ffffff',
+      options: [['#ffffff', 'Белый'], ['#cfcfcf', 'Серебро'], ['#ffd166', 'Янтарь'], ['#7ee0ff', 'Лёд'], ['#b7f5a6', 'Мята'], ['#ffadc7', 'Роза']] },
+    { id: 'scale', type: 'range', label: 'Размер', min: 80, max: 130, step: 5, def: 100, unit: '%' },
+    { id: 'cover', type: 'seg', label: 'Обложка', def: 'square', options: [['square', 'Квадрат'], ['round', 'Круг'], ['hidden', 'Нет']] },
+    { id: 'listSide', type: 'seg', label: 'Список', def: 'right', options: [['right', 'Справа'], ['left', 'Слева']] },
+    { id: 'density', type: 'seg', label: 'Плотность', def: 'normal', options: [['compact', 'Плотно'], ['normal', 'Обычно'], ['roomy', 'Свободно']] },
+  ] },
+  { title: 'Спектр', items: [
+    { id: 'specStyle', type: 'seg', label: 'Вид', def: 'bars', options: [['bars', 'Столбики'], ['mirror', 'Зеркало'], ['line', 'Волна'], ['dots', 'Точки']] },
+    { id: 'specBars', type: 'range', label: 'Количество', min: 24, max: 128, step: 8, def: 64, unit: '' },
+    { id: 'specGain', type: 'range', label: 'Чувствительность', min: 50, max: 200, step: 10, def: 100, unit: '%' },
+    { id: 'specSmooth', type: 'range', label: 'Плавность', min: 0, max: 95, step: 5, def: 78, unit: '%' },
+  ] },
+  { title: 'Поведение', items: [
+    { id: 'autoUpdate', type: 'toggle', label: 'Скачивать обновления сами', def: true },
+  ] },
+];
+
+function cget(id) {
+  const v = settings.custom[id];
+  if (v !== undefined) return v;
+  for (const g of CUSTOM) for (const it of g.items) if (it.id === id) return it.def;
+  return undefined;
+}
+
+function hexToRgb(h) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(h || '');
+  if (!m) return '255,255,255';
+  const n = parseInt(m[1], 16);
+  return `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}`;
+}
+
+let lastAuto = null;
+function applyCustom() {
+  const b = document.body;
+  const accent = cget('accent');
+  accentRgb = hexToRgb(accent);
+  b.style.setProperty('--accent', accent);
+  b.style.setProperty('--accent-rgb', accentRgb);
+  if (barGrad) buildGradient();
+
+  const scale = cget('scale') / 100;
+  if (hasOtto && window.otto.setZoom) window.otto.setZoom(scale);
+  else document.documentElement.style.zoom = String(scale);
+
+  const cover = cget('cover');
+  b.classList.toggle('cover-round', cover === 'round');
+  b.classList.toggle('cover-hidden', cover === 'hidden');
+  b.classList.toggle('list-left', cget('listSide') === 'left');
+  b.style.setProperty('--row-py', { compact: '3px', normal: '6px', roomy: '11px' }[cget('density')] || '6px');
+
+  spec.style = cget('specStyle');
+  spec.bars = Math.max(8, Math.min(MAX_BARS, cget('specBars')));
+  spec.gain = cget('specGain') / 100;
+  spec.smooth = cget('specSmooth') / 100;
+  if (analyser) analyser.smoothingTimeConstant = spec.smooth;
+
+  const auto = !!cget('autoUpdate');
+  if (hasOtto && window.otto.updSetAuto && auto !== lastAuto) { lastAuto = auto; window.otto.updSetAuto(auto); }
+}
+
+function setCustom(id, value) {
+  settings.custom[id] = value;
+  store.set('settings', settings);
+  applyCustom();
+  markCustom();
+}
+
+function markCustom() {
+  document.querySelectorAll('#customRoot [data-cid]').forEach((el) => {
+    const v = String(cget(el.dataset.cid));
+    if (el.dataset.kind === 'btn') el.setAttribute('aria-pressed', String(el.dataset.val === v));
+  });
+}
+
+function renderCustom() {
+  const root = $('#customRoot');
+  root.innerHTML = '';
+  for (const g of CUSTOM) {
+    const box = document.createElement('div');
+    box.className = 'set-group';
+    box.innerHTML = `<div class="set-label">${esc(g.title)}</div>`;
+    for (const it of g.items) {
+      const row = document.createElement('div');
+      row.className = 'cust-row';
+      const label = document.createElement('span');
+      label.textContent = it.label;
+      row.appendChild(label);
+
+      if (it.type === 'seg' || it.type === 'swatch') {
+        const wrap = document.createElement('div');
+        wrap.className = it.type === 'seg' ? 'seg' : 'swatches';
+        for (const [val, text] of it.options) {
+          const btn = document.createElement('button');
+          btn.dataset.cid = it.id; btn.dataset.val = val; btn.dataset.kind = 'btn';
+          btn.title = text;
+          if (it.type === 'seg') btn.textContent = text;
+          else { btn.className = 'swatch'; btn.style.background = val; btn.setAttribute('aria-label', text); }
+          btn.onclick = () => setCustom(it.id, val);
+          wrap.appendChild(btn);
+        }
+        row.appendChild(wrap);
+      } else if (it.type === 'range') {
+        const inp = document.createElement('input');
+        inp.type = 'range'; inp.min = it.min; inp.max = it.max; inp.step = it.step; inp.value = cget(it.id);
+        inp.setAttribute('aria-label', it.label);
+        const val = document.createElement('span');
+        val.className = 'val';
+        const show = () => { val.textContent = `${inp.value}${it.unit}`; setRange(inp, (inp.value - it.min) / (it.max - it.min)); };
+        inp.addEventListener('input', () => {
+          show();
+          settings.custom[it.id] = Number(inp.value);
+          // масштаб применяем только когда ползунок отпущен, иначе он «убегает» из-под курсора
+          if (it.id !== 'scale') applyCustom();
+        });
+        inp.addEventListener('change', () => { store.set('settings', settings); applyCustom(); });
+        show();
+        row.appendChild(inp); row.appendChild(val);
+      } else if (it.type === 'toggle') {
+        row.innerHTML = '';
+        const lab = document.createElement('label');
+        lab.className = 'switch';
+        lab.innerHTML = `<input type="checkbox"><span class="sw"></span><span>${esc(it.label)}</span>`;
+        const cb = lab.querySelector('input');
+        cb.checked = !!cget(it.id);
+        cb.addEventListener('change', () => setCustom(it.id, cb.checked));
+        row.appendChild(lab);
+      }
+      box.appendChild(row);
+    }
+    root.appendChild(box);
+  }
+  const reset = document.createElement('div');
+  reset.className = 'set-group';
+  reset.innerHTML = '<button class="ghost wide" id="custReset">Сбросить внешний вид</button>';
+  root.appendChild(reset);
+  $('#custReset').onclick = () => { settings.custom = {}; store.set('settings', settings); applyCustom(); renderCustom(); };
+  markCustom();
+}
+
+// ---------- обновления ----------
+let updShown = false;
+function initUpdater() {
+  if (!hasOtto || !window.otto.updState) { $('#updGroup').classList.add('hidden'); return; }
+  const line = $('#updLine');
+  const btn = $('#updBtn');
+  const render = (u) => {
+    const cur = u.current ? `Версия ${u.current}` : 'Версия —';
+    let text = cur;
+    let sub = '';
+    btn.disabled = false;
+    btn.textContent = 'Проверить обновления';
+    if (u.state === 'dev') { sub = 'Обновления работают в установленной программе.'; btn.disabled = true; }
+    else if (u.state === 'latest') sub = 'Установлена последняя версия.';
+    else if (u.state === 'checking') { sub = 'Проверяю…'; btn.disabled = true; }
+    else if (u.state === 'downloading') { sub = `Скачиваю версию ${u.version}… ${u.percent}%`; btn.disabled = true; }
+    else if (u.state === 'ready') { sub = `Версия ${u.version} скачана. Она установится при закрытии программы.`; btn.textContent = 'Перезапустить и обновить'; }
+    else if (u.state === 'error') sub = 'Не удалось проверить обновления. Попробую позже.';
+    line.innerHTML = `${esc(text)}${sub ? `<small>${esc(sub)}</small>` : ''}`;
+    $('#settingsBtn').classList.toggle('has-update', u.state === 'ready');
+    if (u.state === 'ready' && !updShown) { updShown = true; toast(`Готова новая версия ${u.version}. Установи в Настройках.`, 6000); }
+  };
+  btn.onclick = () => { if (btn.textContent.startsWith('Перезапустить')) window.otto.updInstall(); else window.otto.updCheck(); };
+  window.otto.onUpdState(render);
+  window.otto.updState().then(render).catch(() => {});
+}
+
 applySettings();
+renderCustom();
+initUpdater();
