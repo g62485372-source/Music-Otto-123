@@ -244,6 +244,26 @@ function registerLibrary() {
     writeJsonAtomic(configFile(), cfg);
     return libDir;
   });
+  // Добавить песни, которые уже есть на ПК: копируем в папку музыки.
+  ipcMain.handle('lib:addFiles', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Добавить песни',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Музыка', extensions: ['mp3', 'm4a', 'flac', 'ogg', 'opus', 'wav', 'aac', 'wma'] }],
+    });
+    if (r.canceled) return [];
+    const out = [];
+    for (const src of r.filePaths.slice(0, 200)) {
+      try {
+        const ext = path.extname(src).slice(1).toLowerCase();
+        const base = safeName(path.basename(src, path.extname(src))) || 'track';
+        const dest = path.resolve(src).startsWith(path.resolve(libDir) + path.sep) ? src : uniquePath(libDir, base, ext);
+        if (dest !== src) fs.copyFileSync(src, dest);
+        out.push({ file: dest, name: path.basename(src, path.extname(src)), size: fs.statSync(dest).size });
+      } catch { /* файл не скопировался */ }
+    }
+    return out;
+  });
   ipcMain.handle('lib:remove', (_e, files) => {
     for (const f of [].concat(files || [])) {
       try { if (allowed(f)) fs.unlinkSync(f); } catch { /* уже нет */ }

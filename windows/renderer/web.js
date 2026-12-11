@@ -54,4 +54,33 @@
     setBusy(false);
     toast(r.error ? r.error : (r.text || 'Готово'), 5000);
   };
+
+  // Добавление готовых файлов с ПК (например, скачанных через браузер).
+  $('#addFiles').onclick = async () => {
+    const files = await window.otto.addFiles();
+    if (!files || !files.length) return;
+    let n = 0;
+    for (const f of files) {
+      const m = /^(.{1,80}?)\s+[-–—]\s+(.+)$/.exec(f.name);
+      const artist = m ? m[1].trim() : '<unknown>';
+      const title = m ? m[2].trim() : f.name;
+      const duration = await new Promise((res) => {
+        const a = new Audio();
+        const done = (v) => { a.removeAttribute('src'); res(v); };
+        a.preload = 'metadata';
+        a.onloadedmetadata = () => done(isFinite(a.duration) ? Math.round(a.duration * 1000) : 0);
+        a.onerror = () => done(0);
+        setTimeout(() => done(0), 6000);
+        a.src = window.otto.localUrl(f.file);
+      });
+      const key = `${f.size}|${duration}|${title}|${artist}`;
+      if (lib.tracks[key] && lib.tracks[key].local) continue;
+      lib.tracks[key] = { key, id: null, title, artist, album: '', duration, size: f.size, local: f.file, art: null, status: 'visible', onPhone: false, ord: 1e9, ts: Date.now(), st: 'done' };
+      n++;
+    }
+    saveLib(true);
+    applyFilter();
+    updateLibUi();
+    toast(n ? `Добавлено песен: ${n}` : 'Эти песни уже в списке', 4000);
+  };
 })();
