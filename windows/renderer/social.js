@@ -232,7 +232,7 @@
     runKeyAction = function (id) { if (id === 'like') { likeBtn.click(); return; } _rk(id); };
   }
 
-  window.SOCIAL = { setMode, toggleFav, openDlg };
+  window.SOCIAL = { mode: () => listMode, setMode, toggleFav, openDlg };
   drawLike();
   applyFilter();
 })();

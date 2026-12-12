@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, protocol, ipcMain, dialog, shell, globalShortcut, screen } = require('electron');
+const { app, BrowserWindow, Menu, protocol, ipcMain, dialog, shell, globalShortcut, screen, Tray, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -16,6 +16,44 @@ app.commandLine.appendSwitch('enable-features', 'HardwareMediaKeyHandling,MediaS
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let win = null;
+let tray = null, trayEnabled = true, quitting = false;
+const trayState = { playing: false, title: '' };
+function showWin() {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show(); win.focus();
+}
+const trayCmd = (c) => { if (win && !win.isDestroyed()) win.webContents.send('tray:cmd', c); };
+function trayMenu() {
+  return Menu.buildFromTemplate([
+    { label: 'Открыть Music Otto', click: showWin },
+    { type: 'separator' },
+    { label: trayState.playing ? 'Пауза' : 'Играть', click: () => trayCmd('toggle') },
+    { label: 'Следующая', click: () => trayCmd('next') },
+    { label: 'Предыдущая', click: () => trayCmd('prev') },
+    { type: 'separator' },
+    { label: 'Выход', click: () => { quitting = true; app.quit(); } },
+  ]);
+}
+function refreshTray() {
+  if (!tray) return;
+  tray.setToolTip(trayState.title ? `${trayState.title}` : 'Music Otto');
+  tray.setContextMenu(trayMenu());
+}
+function applyTray(on) {
+  trayEnabled = !!on;
+  if (trayEnabled && !tray) {
+    try {
+      tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'tray.png')).resize({ width: 32, height: 32 }));
+      tray.on('click', () => { if (win && win.isVisible() && win.isFocused()) win.hide(); else showWin(); });
+      refreshTray();
+    } catch (e) { tray = null; }
+  } else if (!trayEnabled && tray) {
+    tray.destroy(); tray = null;
+    if (win && !win.isDestroyed() && !win.isVisible()) showWin();
+  }
+}
+app.on('before-quit', () => { quitting = true; });
 let libDir = '';        // папка с музыкой на ПК
 let coversDir = '';
 let bgDir = '';
@@ -123,6 +161,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      backgroundThrottling: false,
     },
   };
   const b = cfg.bounds;
@@ -131,11 +170,11 @@ function createWindow() {
   Menu.setApplicationMenu(null);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.webContents.once('did-finish-load', () => { startDiscovery(); setupUpdater(); });
-  win.on('close', () => {
+  win.on('close', (e) => {
     try {
-      if (winMode === 'mini' || win.isFullScreen() || win.isMaximized() || win.isMinimized()) return;
-      saveWinCfg({ bounds: win.getBounds() });
+      if (!(winMode === 'mini' || win.isFullScreen() || win.isMaximized() || win.isMinimized())) saveWinCfg({ bounds: win.getBounds() });
     } catch { /* ignore */ }
+    if (trayEnabled && tray && !quitting) { e.preventDefault(); win.hide(); }
   });
   win.on('leave-full-screen', () => {
     if (winMode !== 'fullscreen' || !win || win.isDestroyed()) return;
@@ -243,6 +282,8 @@ function registerWindowTools() {
     else if (a === 'close') win.close();
     return true;
   });
+  ipcMain.handle('tray:set', (_e, on) => { applyTray(on); return !!tray; });
+  ipcMain.on('tray:state', (_e, s) => { trayState.playing = !!(s && s.playing); trayState.title = String((s && s.title) || '').slice(0, 120); refreshTray(); });
   ipcMain.handle('win:remember', (_e, on) => { saveWinCfg({ rememberWindow: !!on }); return true; });
   ipcMain.handle('win:mode', (_e, mode) => {
     if (!win || win.isDestroyed() || !WIN_MODES.includes(mode) || mode === winMode) return false;

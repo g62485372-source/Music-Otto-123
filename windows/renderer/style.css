@@ -513,3 +513,22 @@ body.lyrics-on .lib #list, body.lyrics-on .lib #empty { display: none; }
 #lyricsBox .ly.on { transform: scale(1.04); }
 #lyricsBox .ly-note, #lyricsBox .ly-plain { color: var(--muted); font-size: 16px; padding: 10px 0; line-height: 1.6; }
 #sleepChip { white-space: nowrap; }
+
+/* ===== Статистика и дубликаты ===== */
+.st-cards { display: flex; gap: 8px; margin-bottom: 14px; }
+.st-cards > div { flex: 1; background: rgba(255, 255, 255, .07); border-radius: 12px; padding: 10px 12px; }
+.st-cards b { display: block; font-size: 18px; }
+.st-cards small, .st-row small, .dup-r small { display: block; color: var(--muted); font-size: 12px; }
+.st-bars { display: flex; align-items: flex-end; gap: 4px; height: 90px; margin-bottom: 8px; }
+.st-col { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 3px; }
+.st-col i { width: 100%; background: var(--accent); border-radius: 3px; opacity: .85; display: block; }
+.st-col span { font-size: 10px; color: var(--muted); }
+#statsDlg h4 { margin: 14px 0 6px; font-size: 13px; color: var(--muted); font-weight: 600; }
+.st-row, .dup-r { display: flex; align-items: center; gap: 10px; padding: 6px 4px; }
+.st-row > span { width: 18px; color: var(--muted); }
+.st-row > div, .dup-r > div { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-row em, .dup-r em { font-style: normal; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.dup-g { background: rgba(255, 255, 255, .05); border-radius: 12px; padding: 6px 8px; margin: 8px 0; }
+.dup-r.keep em { color: var(--accent); }
+.dup-g .dup-hide, .dlg-foot button { margin: 4px 0; }
+.dlg-foot { padding: 6px 0; }
