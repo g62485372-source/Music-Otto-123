@@ -131,8 +131,10 @@ function register({ ipcMain, app, net, safeStorage, getWin, getLibDir, getCovers
   function stop() { running = false; loopId++; clearTimeout(replyTimer); state('Отключено'); }
 
   ipcMain.handle('tg:connect', async (_e, tk) => {
-    tk = String(tk || '').trim();
-    if (!/^\d{6,12}:[\w-]{30,60}$/.test(tk)) return { error: 'Это не похоже на ключ. Он выглядит как 123456789:AAH... (его дал @BotFather).' };
+    // вытаскиваем ключ из вставленного текста: лишние пробелы, точка в конце, кавычки не мешают
+    const mt = String(tk || '').match(/\d{6,12}:[\w-]{30,60}/);
+    tk = mt ? mt[0] : '';
+    if (!tk) return { error: 'Это не похоже на ключ. Он выглядит как 123456789:AAH... (его дал @BotFather).' };
     try {
       owner = readJson(cfgFile(), {}).tgOwner || 0; offset = readJson(cfgFile(), {}).tgOffset || 0;
       const me = await start(tk);
