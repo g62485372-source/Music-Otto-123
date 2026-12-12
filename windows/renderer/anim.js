@@ -174,6 +174,9 @@ stageBg.insertBefore(fx, stageBg.querySelector('.shade'));
 const fctx = fx.getContext('2d');
 let fxW = 0, fxH = 0, fxRun = false, fxLast = 0, fxT = 0, fxKind = '';
 let parts = [];
+let fxDraw = 0;
+const fxS = {};
+window.FX_EXTRA = {};
 
 function fxResize() {
   const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
@@ -206,6 +209,9 @@ function fxFrame(now) {
   if (!fxRun) return;
   requestAnimationFrame(fxFrame);
   if (document.hidden) { fxLast = now; return; }
+  const minGap = cget('bgAnimFps') === 30 ? 31 : 0;
+  if (minGap && now - fxDraw < minGap) return;
+  fxDraw = now;
   const dt = Math.min(0.05, (now - fxLast) / 1000 || 0.016);
   fxLast = now;
   const kind = cget('bgAnim');
@@ -218,7 +224,7 @@ function fxFrame(now) {
   fxT += dt * sp;
   fctx.clearRect(0, 0, fxW, fxH);
   fctx.globalCompositeOperation = 'lighter';
-  if (kind !== fxKind) { fxKind = kind; parts = []; }
+  if (kind !== fxKind) { fxKind = kind; parts = []; for (const k in fxS) delete fxS[k]; }
 
   if (kind === 'waves') {
     const n = Math.max(2, Math.round(6 * dens));
@@ -278,6 +284,7 @@ function fxFrame(now) {
       fctx.stroke();
     }
   }
+  else if (FX_EXTRA[kind]) FX_EXTRA[kind]({ ctx: fctx, W: fxW, H: fxH, dt, sp, bass, dens, alpha, rgb, col, T: fxT, S: fxS, hsl: toHsl(col) });
   // биение обложки
   if (cget('coverBeat')) {
     const img = document.querySelector('.side-art img');

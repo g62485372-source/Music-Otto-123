@@ -450,3 +450,23 @@ body.idle-cursor, body.idle-cursor * { cursor: none !important; }
 /* живой фон */
 #fxCanvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; transition: opacity .4s; }
 #customRoot .set-group[data-gid="presets"] .seg { flex-wrap: wrap; }
+
+/* режимы окна */
+#winCtl { display: none; position: fixed; top: 0; right: 0; z-index: 9000; -webkit-app-region: no-drag; }
+body.frameless #winCtl { display: flex; }
+body.win-full #winCtl { display: none; }
+#winCtl button { width: 44px; height: 34px; background: transparent; color: var(--soft); font-size: 14px; border-radius: 0; opacity: .7; }
+#winCtl button:hover { background: rgba(255,255,255,.14); opacity: 1; }
+#winCtl button[data-a="close"]:hover { background: rgba(255,255,255,.28); }
+body.frameless header.top { -webkit-app-region: drag; padding-right: 140px; }
+body.frameless header.top button, body.frameless header.top input, body.frameless .searchbox, body.frameless .brand + * { -webkit-app-region: no-drag; }
+body.mini #winCtl button[data-a="max"] { display: none; }
+body.mini .lib, body.mini .searchbox, body.mini #count, body.mini #connState, body.mini #nextUp, body.mini .vol, body.mini #spectrum, body.mini .top-right > button:not(#settingsBtn) { display: none !important; }
+body.mini header.top { padding-right: 100px; }
+body.mini .mid { display: block !important; overflow: hidden; }
+body.mini .stage { flex-direction: column !important; align-items: center !important; text-align: center !important; align-self: auto !important; gap: 14px; margin: 0 auto !important; padding-top: 6px; }
+body.mini .side-art { width: min(260px, 60vw) !important; height: min(260px, 60vw) !important; }
+body.mini .side-title { font-size: 26px !important; }
+body.mini .stage-text { align-items: center; }
+body.mini footer.bar { padding: 0 16px 12px; }
+.set-group .seg { flex-wrap: wrap; }

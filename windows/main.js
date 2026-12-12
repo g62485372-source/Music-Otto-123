@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, protocol, ipcMain, dialog, shell, globalShortcut } = require('electron');
+const { app, BrowserWindow, Menu, protocol, ipcMain, dialog, shell, globalShortcut, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -86,24 +86,63 @@ ipcMain.handle('upd:check', () => { checkUpdates(); return true; });
 ipcMain.handle('upd:install', () => { if (updater && upd.state === 'ready') updater.quitAndInstall(true, true); return true; });
 ipcMain.handle('upd:setAuto', (_e, on) => { if (updater) updater.autoDownload = !!on; return true; });
 
+let winMode = 'window';
+let winFrameless = false;
+const WIN_MODES = ['window', 'borderless', 'fullscreen', 'mini'];
+
+function saveWinCfg(patch) {
+  try { writeJsonAtomic(configFile(), { ...readJson(configFile(), {}), ...patch }); } catch { /* ignore */ }
+}
+function boundsVisible(b) {
+  try {
+    return b && b.width > 300 && b.height > 300 && screen.getAllDisplays().some((d) => {
+      const a = d.workArea;
+      return b.x < a.x + a.width - 40 && b.x + b.width > a.x + 40 && b.y < a.y + a.height - 40 && b.y + b.height > a.y;
+    });
+  } catch { return false; }
+}
+
 function createWindow() {
-  win = new BrowserWindow({
-    width: 1100,
-    height: 720,
-    minWidth: 720,
-    minHeight: 480,
+  const cfg = readJson(configFile(), {});
+  winMode = WIN_MODES.includes(cfg.windowMode) ? cfg.windowMode : 'window';
+  winFrameless = winMode === 'borderless' || winMode === 'mini' || cfg.frameless === true;
+  if (winMode === 'fullscreen') winFrameless = cfg.frameless === true;
+  const mini = winMode === 'mini';
+  const opts = {
+    width: mini ? 480 : 1100,
+    height: mini ? 660 : 720,
+    minWidth: mini ? 360 : 720,
+    minHeight: mini ? 420 : 480,
     backgroundColor: '#121218',
     title: 'Music Otto',
     autoHideMenuBar: true,
+    frame: !winFrameless,
+    alwaysOnTop: mini,
+    fullscreen: winMode === 'fullscreen',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
     },
-  });
+  };
+  const b = cfg.bounds;
+  if (!mini && cfg.rememberWindow !== false && boundsVisible(b)) Object.assign(opts, { x: b.x, y: b.y, width: b.width, height: b.height });
+  win = new BrowserWindow(opts);
   Menu.setApplicationMenu(null);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.webContents.once('did-finish-load', () => { startDiscovery(); setupUpdater(); });
+  win.on('close', () => {
+    try {
+      if (winMode === 'mini' || win.isFullScreen() || win.isMaximized() || win.isMinimized()) return;
+      saveWinCfg({ bounds: win.getBounds() });
+    } catch { /* ignore */ }
+  });
+  win.on('leave-full-screen', () => {
+    if (winMode !== 'fullscreen' || !win || win.isDestroyed()) return;
+    winMode = winFrameless ? 'borderless' : 'window';
+    saveWinCfg({ windowMode: winMode });
+    win.webContents.send('win:state', { mode: winMode, frameless: winFrameless });
+  });
 }
 
 // ---------- библиотека на ПК ----------
@@ -193,6 +232,48 @@ function registerWindowTools() {
       else if (k === 'fullscreen') win.setFullScreen(!win.isFullScreen());
       else if (k === 'autostart' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!v });
     } catch { /* не поддерживается */ }
+    return true;
+  });
+  // Режимы окна: в окне / без рамок / на весь экран / мини.
+  ipcMain.handle('win:info', () => ({ mode: winMode, frameless: winFrameless }));
+  ipcMain.handle('win:ctl', (_e, a) => {
+    if (!win || win.isDestroyed()) return false;
+    if (a === 'min') win.minimize();
+    else if (a === 'max') { if (win.isMaximized()) win.unmaximize(); else win.maximize(); }
+    else if (a === 'close') win.close();
+    return true;
+  });
+  ipcMain.handle('win:remember', (_e, on) => { saveWinCfg({ rememberWindow: !!on }); return true; });
+  ipcMain.handle('win:mode', (_e, mode) => {
+    if (!win || win.isDestroyed() || !WIN_MODES.includes(mode) || mode === winMode) return false;
+    const needFrameless = mode === 'borderless' || mode === 'mini';
+    const needChange = (mode === 'window' && winFrameless) || (needFrameless && !winFrameless);
+    if (needChange) {
+      // рамку окна нельзя поменять на лету: сохраняем выбор и перезапускаем программу
+      if (winMode !== 'mini' && !win.isFullScreen() && !win.isMaximized()) saveWinCfg({ bounds: win.getBounds() });
+      saveWinCfg({ windowMode: mode, frameless: needFrameless });
+      app.relaunch();
+      app.exit(0);
+      return true;
+    }
+    const cfg = readJson(configFile(), {});
+    if (winMode === 'fullscreen') win.setFullScreen(false);
+    if (winMode === 'mini') {
+      win.setAlwaysOnTop(false);
+      win.setMinimumSize(720, 480);
+      const b = cfg.bounds;
+      win.setSize((b && b.width) || 1100, (b && b.height) || 720);
+    }
+    if (mode === 'mini') {
+      if (!win.isFullScreen() && !win.isMaximized()) saveWinCfg({ bounds: win.getBounds() });
+      win.setMinimumSize(360, 420);
+      win.setSize(480, 660);
+      win.setAlwaysOnTop(true);
+    }
+    if (mode === 'fullscreen') win.setFullScreen(true);
+    winMode = mode;
+    saveWinCfg({ windowMode: mode, frameless: winFrameless });
+    win.webContents.send('win:state', { mode, frameless: winFrameless });
     return true;
   });
   // Глобальные горячие клавиши (работают при свёрнутом окне).
