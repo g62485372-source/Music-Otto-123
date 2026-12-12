@@ -29,7 +29,7 @@
 - После пуша дождаться `gh run watch`, проверить время `updated_at` у файла релиза.
 - Пуш: `git -c push.negotiate=true push origin main`.
 - В конце коммита — строки Co-Authored-By и Claude-Session из напоминания.
-- Версии: Android 0.2.0, Windows 0.12.0 (обновлять `windows/package.json` при КАЖДОЙ выдаче — автообновление сравнивает версии).
+- Версии: Android 0.2.0, Windows 0.13.0 (обновлять `windows/package.json` при КАЖДОЙ выдаче — автообновление сравнивает версии).
 - Автообновление (electron-updater, generic-провайдер): адрес `.../releases/download/windows-latest/latest.yml`. Workflow заливает в релиз `MusicOtto-Setup.exe`, `.blockmap` и `latest.yml`. Работает только пока репозиторий публичный. В приложении: Настройки → Обновления; обновление качается само и ставится при закрытии.
 
 ## Кастомизация (пользователь хочет её МНОГО и всё больше)
@@ -42,6 +42,7 @@
 - 0.10.0: `renderer/more.js` — ещё 37 настроек (группы typo, list2, ctl, cover2, head, behav, fx). CSS для них собирается в `buildMoreCss()` только для значений не по умолчанию (в `<style id=moreCss>`), поведение через JS. Всего 107. Добавлять новые настройки сюда же (список MORE_GROUPS).
 - 0.11.0: `renderer/anim.js` — 17 готовых тем (THEME_LIST, группа «Пресеты стиля»; светлые через `html{filter:invert}` + `lightMode`, значения цветов хранятся инвертированными), группа «Анимации интерфейса» (нажатие play, смена песни, кнопки, список, меню, биение обложки), «Живой фон» (canvas `#fxCanvas`: волны, пыль, сияние, дождь; реагирует на бас). Все по умолчанию выключены — чёрно-белый стиль не меняется.
 - 0.12.0: `renderer/win.js` + main.js (`win:mode/info/ctl`) — режимы окна (в окне / без рамок / на весь экран / мини; смена рамки = перезапуск программы через `app.relaunch`, режим и размер в `config.json`: `windowMode`, `frameless`, `bounds`, `rememberWindow`); свои кнопки окна `#winCtl` при `body.frameless`. `renderer/anim2.js` — ещё 8 анимаций фона (`FX_EXTRA`: space, lava, ripples, grid, fireflies, snow, matrix, orbits), анимации интерфейса (blur/rise/type/curtain, hover, breath, shimmer), группа «Оформление (ещё)», ещё 19 тем (всего 36, идеи палитр — Nord, Dracula, Tokyo Night, Coffee/Darkmatter с 21st.dev).
+- 0.13.0: `renderer/social.js` — лайки (`rec.fav`, кнопка `#likeBtn`, хоткей `like`), плейлисты (`lib.playlists`, сохраняются в library.json, окно `#plDlg`, режим списка `listMode` через обёртку `visibleList`), свои обложки песен (`rec.customArt`) и плейлистов; `renderer/skins.js` — группа «Ползунки и кнопки» (форма/размер/цвет ползунков времени и громкости, свои картинки бегунков и кнопок в `settings.skin`, `<style id=skinCss>`), подсказка селекторов в редакторе CSS. main.js: IPC `img:choose` (`otto.chooseImage('cover'|'skin')`). Пока открыты настройки — `body.settings-open` замораживает анимации/фон (лечение зависания панели).
 - Идеи ещё: свои горячие клавиши, раскладка элементов, свои пресеты пользователя (сохранение), тема по обложке (цвет акцента из картинки), отдельные настройки для каждой темы, мини-режим окна.
 - Акцент по умолчанию белый (чёрно-белый стиль сохраняется), цвета — только по выбору пользователя.
 

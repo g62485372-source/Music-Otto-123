@@ -30,7 +30,7 @@ let retryTimer = null;
 let autoRetry = false;
 
 // библиотека на ПК: { autoSync, tracks: { [key]: запись } }
-let lib = { autoSync: false, tracks: {} };
+let lib = { autoSync: false, tracks: {}, playlists: {} };
 let libDir = '';
 
 const store = {
@@ -101,7 +101,7 @@ let saveTimer = null;
 function saveLib(now = false) {
   if (!hasOtto) return;
   clearTimeout(saveTimer);
-  const run = () => window.otto.saveLibrary({ v: 1, autoSync: lib.autoSync, tracks: lib.tracks });
+  const run = () => window.otto.saveLibrary({ v: 1, autoSync: lib.autoSync, tracks: lib.tracks, playlists: lib.playlists || {} });
   if (now) run(); else saveTimer = setTimeout(run, 500);
 }
 
@@ -638,7 +638,7 @@ async function runJob(r) {
   dl.active.delete(r.key);
   const cur = lib.tracks[r.key];
   if (res.file && cur && cur.status === 'visible') {
-    cur.local = res.file; cur.art = res.art || null; cur.fail = 0;
+    cur.local = res.file; if (!cur.customArt) cur.art = res.art || null; cur.fail = 0;
     dl.done++;
     saveLib();
     refreshDur(r.key);
@@ -1124,7 +1124,7 @@ for (const id of ['#host', '#key']) {
     try {
       const r = await window.otto.loadLibrary();
       libDir = r.dir || '';
-      if (r.data && r.data.tracks) lib = { autoSync: !!r.data.autoSync, tracks: r.data.tracks };
+      if (r.data && r.data.tracks) lib = { autoSync: !!r.data.autoSync, tracks: r.data.tracks, playlists: r.data.playlists || {} };
     } catch { /* начнём с пустой библиотеки */ }
   }
   updateLibUi();
@@ -1393,6 +1393,7 @@ function toggleSettings(open) {
   const show = open ?? panel.classList.contains('hidden');
   panel.classList.toggle('hidden', !show);
   $('#settingsBtn').setAttribute('aria-expanded', String(show));
+  document.body.classList.toggle('settings-open', show);
   if (show) updateLibUi();
 }
 $('#settingsBtn').onclick = () => toggleSettings();

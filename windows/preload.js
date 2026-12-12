@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('otto', {
   saveLibrary: (data) => ipcRenderer.invoke('lib:save', data),
   exists: (file) => ipcRenderer.invoke('lib:exists', file),
   removeFiles: (files) => ipcRenderer.invoke('lib:remove', files),
+  chooseImage: (kind) => ipcRenderer.invoke('img:choose', kind),
   addFiles: () => ipcRenderer.invoke('lib:addFiles'),
   chooseDir: () => ipcRenderer.invoke('lib:chooseDir'),
   openDir: () => ipcRenderer.invoke('lib:openDir'),

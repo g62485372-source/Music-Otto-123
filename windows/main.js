@@ -325,6 +325,25 @@ function registerLibrary() {
     writeJsonAtomic(configFile(), cfg);
     return libDir;
   });
+  // Своя картинка: обложка песни/плейлиста или значок/бегунок. Копируем в папку программы.
+  ipcMain.handle('img:choose', async (_e, kind) => {
+    const r = await dialog.showOpenDialog(win, {
+      title: kind === 'cover' ? 'Выбери обложку' : 'Выбери картинку',
+      properties: ['openFile'],
+      filters: [{ name: 'Картинки', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp'] }],
+    });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const src = r.filePaths[0];
+    try {
+      if (fs.statSync(src).size > 25 * 1024 * 1024) return { error: 'Картинка слишком большая (больше 25 МБ).' };
+      const dir = kind === 'cover' ? coversDir : bgDir;
+      fs.mkdirSync(dir, { recursive: true });
+      const ext = path.extname(src).slice(1).toLowerCase() || 'png';
+      const dest = uniquePath(dir, `${kind === 'cover' ? 'own-cover' : 'skin'}-${Date.now().toString(36)}`, ext);
+      fs.copyFileSync(src, dest);
+      return { path: dest };
+    } catch (e) { return { error: 'Не получилось скопировать: ' + String(e.message || e).slice(0, 120) }; }
+  });
   // Добавить песни, которые уже есть на ПК: копируем в папку музыки.
   ipcMain.handle('lib:addFiles', async () => {
     const r = await dialog.showOpenDialog(win, {

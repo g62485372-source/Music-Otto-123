@@ -208,7 +208,7 @@ const toHsl = ([r, g, b]) => {
 function fxFrame(now) {
   if (!fxRun) return;
   requestAnimationFrame(fxFrame);
-  if (document.hidden) { fxLast = now; return; }
+  if (document.hidden || document.body.classList.contains('settings-open')) { fxLast = now; return; }
   const minGap = cget('bgAnimFps') === 30 ? 31 : 0;
   if (minGap && now - fxDraw < minGap) return;
   fxDraw = now;
