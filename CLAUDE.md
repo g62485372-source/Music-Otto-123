@@ -29,7 +29,7 @@
 - После пуша дождаться `gh run watch`, проверить время `updated_at` у файла релиза.
 - Пуш: `git -c push.negotiate=true push origin main`.
 - В конце коммита — строки Co-Authored-By и Claude-Session из напоминания.
-- Версии: Android 0.2.0, Windows 0.14.0 (обновлять `windows/package.json` при КАЖДОЙ выдаче — автообновление сравнивает версии).
+- Версии: Android 0.2.0, Windows 0.15.0 (обновлять `windows/package.json` при КАЖДОЙ выдаче — автообновление сравнивает версии).
 - Автообновление (electron-updater, generic-провайдер): адрес `.../releases/download/windows-latest/latest.yml`. Workflow заливает в релиз `MusicOtto-Setup.exe`, `.blockmap` и `latest.yml`. Работает только пока репозиторий публичный. В приложении: Настройки → Обновления; обновление качается само и ставится при закрытии.
 
 ## Кастомизация (пользователь хочет её МНОГО и всё больше)
@@ -44,6 +44,7 @@
 - 0.12.0: `renderer/win.js` + main.js (`win:mode/info/ctl`) — режимы окна (в окне / без рамок / на весь экран / мини; смена рамки = перезапуск программы через `app.relaunch`, режим и размер в `config.json`: `windowMode`, `frameless`, `bounds`, `rememberWindow`); свои кнопки окна `#winCtl` при `body.frameless`. `renderer/anim2.js` — ещё 8 анимаций фона (`FX_EXTRA`: space, lava, ripples, grid, fireflies, snow, matrix, orbits), анимации интерфейса (blur/rise/type/curtain, hover, breath, shimmer), группа «Оформление (ещё)», ещё 19 тем (всего 36, идеи палитр — Nord, Dracula, Tokyo Night, Coffee/Darkmatter с 21st.dev).
 - 0.13.0: `renderer/social.js` — лайки (`rec.fav`, кнопка `#likeBtn`, хоткей `like`), плейлисты (`lib.playlists`, сохраняются в library.json, окно `#plDlg`, режим списка `listMode` через обёртку `visibleList`), свои обложки песен (`rec.customArt`) и плейлистов; `renderer/skins.js` — группа «Ползунки и кнопки» (форма/размер/цвет ползунков времени и громкости, свои картинки бегунков и кнопок в `settings.skin`, `<style id=skinCss>`), подсказка селекторов в редакторе CSS. main.js: IPC `img:choose` (`otto.chooseImage('cover'|'skin')`). Пока открыты настройки — `body.settings-open` замораживает анимации/фон (лечение зависания панели).
 - 0.14.0: `renderer/anim3.js` — ещё 14 анимаций фона в `FX_EXTRA` (warp, bubbles, embers, plasma, tunnel, galaxy, lightning, petals, bokeh, hexes, scope, confetti, radar, helix); всего 26.
+- 0.15.0: `renderer/pack15.js` — тексты песен (кнопка `#lyricsBtn`, панель `#lyricsBox` вместо списка; main.js `lyrics:get` берёт с lrclib.net, кэш `userData/lyrics`, строки подсвечиваются по времени, клик = перемотка), таймер сна (`ACTIONS.sleep*`, чип `#sleepChip`, плавное затихание), ещё 6 пресетов EQ; спектр: виды «Круг» и «Солнце» (в drawSpectrum). Идеи взяты из Nora (MIT) и audioMotion.js (AGPL — код не копировать, только идеи). Тексты в песочнице не проверить (сеть закрыта).
 - Идеи ещё: свои горячие клавиши, раскладка элементов, свои пресеты пользователя (сохранение), тема по обложке (цвет акцента из картинки), отдельные настройки для каждой темы, мини-режим окна.
 - Акцент по умолчанию белый (чёрно-белый стиль сохраняется), цвета — только по выбору пользователя.
 

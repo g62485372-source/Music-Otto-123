@@ -325,6 +325,40 @@ function registerLibrary() {
     writeJsonAtomic(configFile(), cfg);
     return libDir;
   });
+  // Тексты песен с lrclib.net (бесплатно, без ключа). Кэш на диске, чтобы не ходить в сеть повторно.
+  ipcMain.handle('lyrics:get', async (_e, q) => {
+    try {
+      const dir = path.join(app.getPath('userData'), 'lyrics');
+      fs.mkdirSync(dir, { recursive: true });
+      const id = require('crypto').createHash('sha1').update(`${q.title}|${q.artist}|${q.duration}`).digest('hex');
+      const cf = path.join(dir, id + '.json');
+      try { return JSON.parse(fs.readFileSync(cf, 'utf8')); } catch (_) {}
+      const u = new URL('https://lrclib.net/api/get');
+      u.searchParams.set('track_name', String(q.title || ''));
+      u.searchParams.set('artist_name', String(q.artist || ''));
+      if (q.duration) u.searchParams.set('duration', String(Math.round(q.duration)));
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 9000);
+      let res = await fetch(u, { signal: ctl.signal, headers: { 'User-Agent': 'MusicOtto/1.0' } });
+      if (res.status === 404) {
+        const s = new URL('https://lrclib.net/api/search');
+        s.searchParams.set('q', `${q.artist || ''} ${q.title || ''}`.trim());
+        res = await fetch(s, { signal: ctl.signal, headers: { 'User-Agent': 'MusicOtto/1.0' } });
+        clearTimeout(t);
+        if (!res.ok) return { none: true };
+        const arr = await res.json();
+        const hit = (arr || []).find((x) => x.syncedLyrics) || (arr || [])[0];
+        const out = hit ? { synced: hit.syncedLyrics || '', plain: hit.plainLyrics || '' } : { none: true };
+        if (hit) fs.writeFileSync(cf, JSON.stringify(out));
+        return out;
+      }
+      clearTimeout(t);
+      if (!res.ok) return { none: true };
+      const j = await res.json();
+      const out = { synced: j.syncedLyrics || '', plain: j.plainLyrics || '' };
+      fs.writeFileSync(cf, JSON.stringify(out));
+      return out;
+    } catch (e) { return { error: 'Нет связи с сервисом текстов' }; }
+  });
   // Своя картинка: обложка песни/плейлиста или значок/бегунок. Копируем в папку программы.
   ipcMain.handle('img:choose', async (_e, kind) => {
     const r = await dialog.showOpenDialog(win, {

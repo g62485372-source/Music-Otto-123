@@ -503,3 +503,13 @@ body.settings-open *:not(#settings):not(#settings *) { animation-play-state: pau
 body.settings-open #fxCanvas { visibility: hidden; }
 body.settings-open #settings { -webkit-backdrop-filter: blur(14px) !important; backdrop-filter: blur(14px) !important; will-change: auto; }
 #settings { contain: layout style; }
+
+/* ===== Тексты песен и таймер сна ===== */
+#lyricsBtn.on { color: var(--accent); }
+body.lyrics-on .lib #list, body.lyrics-on .lib #empty { display: none; }
+#lyricsBox { overflow-y: auto; height: 100%; padding: 30vh 18px; box-sizing: border-box; scroll-behavior: smooth; }
+#lyricsBox.hidden { display: none; }
+#lyricsBox .ly { font-size: var(--lys, 24px); font-weight: 800; line-height: 1.3; padding: 6px 0; cursor: pointer; transition: opacity .25s, transform .25s; transform-origin: left center; }
+#lyricsBox .ly.on { transform: scale(1.04); }
+#lyricsBox .ly-note, #lyricsBox .ly-plain { color: var(--muted); font-size: 16px; padding: 10px 0; line-height: 1.6; }
+#sleepChip { white-space: nowrap; }

@@ -1302,6 +1302,22 @@ function drawSpectrum() {
     peak[i] = Math.max(tops[i], peak[i] - h * 0.004);
   }
 
+  if (spec.style === 'radial' || spec.style === 'sun') {
+    // круговой спектр: столбики расходятся от центра (идея из audioMotion, код свой)
+    const cx = w / 2, cy = h / 2, r0 = Math.min(w, h) * 0.22, N2 = spec.bars;
+    gfx.lineCap = 'round';
+    gfx.lineWidth = Math.max(2, (Math.PI * 2 * r0) / N2 * 0.55);
+    gfx.strokeStyle = `rgba(${spec.rgb},${spec.alpha})`;
+    for (let i = 0; i < N2; i++) {
+      const ang = (i / N2) * Math.PI * 2 - Math.PI / 2;
+      const len = tops[i] * (spec.style === 'sun' ? 0.9 : 0.6);
+      gfx.beginPath();
+      gfx.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
+      gfx.lineTo(cx + Math.cos(ang) * (r0 + len), cy + Math.sin(ang) * (r0 + len));
+      gfx.stroke();
+    }
+    return;
+  }
   if (spec.pos === 'center') {
     paintSpectrum(h / 2, 1, 0.5, tops, w, h, d);
     paintSpectrum(h / 2, -1, 0.5, tops, w, h, d);
@@ -1463,7 +1479,7 @@ const CUSTOM = [
     { id: 'showVol', type: 'toggle', label: 'Ползунок громкости', def: true },
   ] },
   { id: 'spectrum', title: 'Спектр', items: [
-    { id: 'specStyle', type: 'seg', label: 'Вид', def: 'bars', options: [['bars', 'Столбики'], ['mirror', 'Зеркало'], ['line', 'Волна'], ['dots', 'Точки']] },
+    { id: 'specStyle', type: 'seg', label: 'Вид', def: 'bars', options: [['bars', 'Столбики'], ['mirror', 'Зеркало'], ['line', 'Волна'], ['dots', 'Точки'], ['radial', 'Круг'], ['sun', 'Солнце']] },
     { id: 'specPos', type: 'seg', label: 'Положение', def: 'bottom', options: [['bottom', 'Снизу'], ['center', 'По центру'], ['top', 'Сверху']] },
     { id: 'specColor', type: 'swatch', label: 'Цвет', def: 'accent', custom: true, options: [['accent', 'Как акцент'], ...SWATCH_ACCENT.slice(0, 1), ...SWATCH_ACCENT.slice(2)] },
     { id: 'specBars', type: 'range', label: 'Количество', min: 24, max: 128, step: 8, def: 64, unit: '' },
