@@ -15,7 +15,7 @@
   const timer = setInterval(() => {
     if (audio.getAttribute('src') || ++tries > 60) { clearInterval(timer); return; }
     if (!tracks.length || $('#player').classList.contains('hidden')) return;
-    const saved = store.get('lastPos', null);
+    const saved = cget('rememberPos') ? store.get('lastPos', null) : null;
     if (!saved) { clearInterval(timer); return; }
     const i = tracks.findIndex((t) => t.key === saved.key);
     if (i < 0) return;
