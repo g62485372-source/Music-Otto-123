@@ -1,7 +1,7 @@
 {
   "name": "music-otto",
   "productName": "Music Otto",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "Плеер для музыки с телефона по Wi-Fi",
   "main": "main.js",
   "author": "Otto",
@@ -30,6 +30,7 @@
       "main.js",
       "preload.js",
       "webdl.js",
+      "tgbot.js",
       "tray.png",
       "renderer/**/*",
       "package.json"

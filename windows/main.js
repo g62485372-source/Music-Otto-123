@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, protocol, ipcMain, dialog, shell, globalShortcut, screen, Tray, nativeImage } = require('electron');
+const { app, BrowserWindow, Menu, protocol, ipcMain, dialog, shell, globalShortcut, screen, Tray, nativeImage, net, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -379,11 +379,11 @@ function registerLibrary() {
       u.searchParams.set('artist_name', String(q.artist || ''));
       if (q.duration) u.searchParams.set('duration', String(Math.round(q.duration)));
       const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 9000);
-      let res = await fetch(u, { signal: ctl.signal, headers: { 'User-Agent': 'MusicOtto/1.0' } });
+      let res = await net.fetch(u, { signal: ctl.signal, headers: { 'User-Agent': 'MusicOtto/1.0' } });
       if (res.status === 404) {
         const s = new URL('https://lrclib.net/api/search');
         s.searchParams.set('q', `${q.artist || ''} ${q.title || ''}`.trim());
-        res = await fetch(s, { signal: ctl.signal, headers: { 'User-Agent': 'MusicOtto/1.0' } });
+        res = await net.fetch(s, { signal: ctl.signal, headers: { 'User-Agent': 'MusicOtto/1.0' } });
         clearTimeout(t);
         if (!res.ok) return { none: true };
         const arr = await res.json();
@@ -420,15 +420,29 @@ function registerLibrary() {
     } catch (e) { return { error: 'Не получилось скопировать: ' + String(e.message || e).slice(0, 120) }; }
   });
   // Добавить песни, которые уже есть на ПК: копируем в папку музыки.
-  ipcMain.handle('lib:addFiles', async () => {
+  ipcMain.handle('lib:addFiles', async (_e, mode) => {
+    const folder = mode === 'folder';
     const r = await dialog.showOpenDialog(win, {
-      title: 'Добавить песни',
-      properties: ['openFile', 'multiSelections'],
-      filters: [{ name: 'Музыка', extensions: ['mp3', 'm4a', 'flac', 'ogg', 'opus', 'wav', 'aac', 'wma'] }],
+      title: folder ? 'Выбери папку с песнями' : 'Добавить песни',
+      properties: folder ? ['openDirectory'] : ['openFile', 'multiSelections'],
+      filters: folder ? undefined : [{ name: 'Музыка', extensions: ['mp3', 'm4a', 'flac', 'ogg', 'opus', 'wav', 'aac', 'wma'] }],
     });
     if (r.canceled) return [];
+    let paths = r.filePaths;
+    if (folder) {
+      paths = [];
+      const walk = (d, depth) => {
+        let ents = [];
+        try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+        for (const en of ents) {
+          const p = path.join(d, en.name);
+          if (en.isDirectory()) { if (depth < 4) walk(p, depth + 1); } else if (/\.(mp3|m4a|flac|ogg|opus|wav|aac|wma)$/i.test(en.name)) paths.push(p);
+        }
+      };
+      walk(r.filePaths[0], 0);
+    }
     const out = [];
-    for (const src of r.filePaths.slice(0, 200)) {
+    for (const src of paths.slice(0, 3000)) {
       try {
         const ext = path.extname(src).slice(1).toLowerCase();
         const base = safeName(path.basename(src, path.extname(src))) || 'track';
@@ -527,6 +541,7 @@ if (!gotLock) {
     initDirs(); registerLibrary(); registerFileProtocol();
     require('./webdl').register({ ipcMain, app, getWin: () => win, getLibDir: () => libDir, getCoversDir: () => coversDir, safeName, uniquePath });
     createWindow();
+    require('./tgbot').register({ ipcMain, app, net, safeStorage, getWin: () => win, getLibDir: () => libDir, getCoversDir: () => coversDir, safeName, uniquePath, readJson, saveCfg: saveWinCfg, cfgFile: configFile });
   });
 }
 

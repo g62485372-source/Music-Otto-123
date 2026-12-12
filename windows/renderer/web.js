@@ -18,7 +18,17 @@
     $('#webProgBar').classList.toggle('indef', s.percent == null);
   });
 
-  window.otto.onWebItem((it) => {
+  const measure = (file) => new Promise((res) => {
+    const a = new Audio();
+    const done = (v) => { a.removeAttribute('src'); res(v); };
+    a.preload = 'metadata';
+    a.onloadedmetadata = () => done(isFinite(a.duration) ? Math.round(a.duration * 1000) : 0);
+    a.onerror = () => done(0);
+    setTimeout(() => done(0), 6000);
+    a.src = window.otto.localUrl(file);
+  });
+  window.otto.onWebItem(async (it) => {
+    if (!it.duration) it.duration = await measure(it.file);
     const key = `${it.size}|${it.duration}|${it.title}|${it.artist}`;
     const old = lib.tracks[key];
     if (old && old.local) { window.otto.removeFiles([it.file]); toast(`«${it.title}» уже есть`); return; }
@@ -56,8 +66,8 @@
   };
 
   // Добавление готовых файлов с ПК (например, скачанных через браузер).
-  $('#addFiles').onclick = async () => {
-    const files = await window.otto.addFiles();
+  const addFromDialog = async (mode) => {
+    const files = await window.otto.addFiles(mode);
     if (!files || !files.length) return;
     let n = 0;
     for (const f of files) {
@@ -81,6 +91,11 @@
     saveLib(true);
     applyFilter();
     updateLibUi();
-    toast(n ? `Добавлено песен: ${n}` : 'Эти песни уже в списке', 4000);
+    toast(n ? `Добавлено песен: ${n}` : 'Эти песни уже в списке или в папке нет музыки', 4000);
   };
+  $('#addFiles').onclick = () => addFromDialog();
+  const fb = document.createElement('button');
+  fb.id = 'addFolder'; fb.className = $('#addFiles').className; fb.textContent = 'Добавить папку целиком';
+  $('#addFiles').after(fb);
+  fb.onclick = () => addFromDialog('folder');
 })();
