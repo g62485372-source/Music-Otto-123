@@ -96,7 +96,7 @@ function buildAnimCss() {
   if (ia === 'spin') add('#icoPlay:not(.hidden),#icoPause:not(.hidden)', `animation:aSpin ${d(320)} cubic-bezier(.2,.8,.3,1)`);
   const tr = { fade: 'aFade', slide: 'aSlide', zoom: 'aZoom', flip: 'aFlip' }[v('trackAnim')];
   if (tr) { add('.a-track .side-art img,.a-track .stage-text', `animation:${tr} ${d(520)} cubic-bezier(.2,.8,.3,1)`); }
-  if (v('btnPress') === 'press') add('button:not(:disabled):active', 'transform:scale(.88) !important;transition:transform .06s');
+  if (v('btnPress') === 'press') { add('button:not(:disabled):active', 'filter:brightness(.7);transition:filter .06s'); add('button:not(:disabled):active > svg,button:not(:disabled):active > span', 'transform:scale(.84);transition:transform .06s'); }
   if (v('btnPress') === 'bounce') add('button.a-bounce', `animation:aBounce ${d(380)} ease`);
   if (v('rowAnim') === 'slide') add('.row:hover', 'transform:translateX(5px);transition:transform .15s');
   if (v('rowAnim') === 'glow') add('.row:hover', 'box-shadow:0 0 22px rgba(var(--accent-rgb),.28);transition:box-shadow .2s');
