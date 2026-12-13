@@ -705,7 +705,15 @@ class TelegramBot(
 
             val models = if (own.isNotEmpty()) listOf(own) else listOf("deepseek-flash", "deepseek-chat")
             val files = LinkedHashMap<String, String>()
-            var answer = askAi(key, models, msgs)
+            val startedAt = System.currentTimeMillis()
+            var lastTick = 0L
+            var answer = askAi(key, models, msgs) { n ->
+                val now = System.currentTimeMillis()
+                if (now - startedAt > 6000 && now - lastTick > 3000) {
+                    lastTick = now
+                    prog.set(10 + minOf(30, n * 30 / 9000), "Пишу…")
+                }
+            }
             var rounds = 0
             while (rounds < 4) {
                 fileRe.findAll(answer).forEach { files[it.groupValues[1]] = it.groupValues[2] }
@@ -797,7 +805,7 @@ class TelegramBot(
 
     private fun brief(t: String): String = t.replace(Regex("\\s+"), " ").take(160)
 
-    private fun askAi(key: String, models: List<String>, msgs: org.json.JSONArray): String {
+    private fun askAi(key: String, models: List<String>, msgs: org.json.JSONArray, onChars: ((Int) -> Unit)? = null): String {
         var last: String? = null
         val host = try { URL(aiEndpoint()).host } catch (_: Exception) { "ИИ" }
         for (model in models) {
@@ -805,20 +813,48 @@ class TelegramBot(
             try {
                 conn.requestMethod = "POST"
                 conn.connectTimeout = 15000
-                conn.readTimeout = 240000
+                conn.readTimeout = 90000
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.setRequestProperty("Authorization", "Bearer $key")
-                val body = JSONObject().put("model", model).put("messages", msgs).put("max_tokens", 6000).put("stream", false)
+                val body = JSONObject().put("model", model).put("messages", msgs).put("max_tokens", 6000).put("stream", true)
                 conn.outputStream.use { it.write(body.toString().toByteArray()) }
                 val code = conn.responseCode
-                val text = (if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)).bufferedReader().use { it.readText() }
-                when {
-                    code in 200..299 -> {
-                        val out = JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").trim()
-                        if (out.isNotEmpty()) return out
-                        last = "ИИ вернул пустой ответ."
+                if (code in 200..299) {
+                    val sb = StringBuilder()
+                    val raw = StringBuilder()
+                    conn.inputStream.bufferedReader().use { r ->
+                        while (true) {
+                            val line = r.readLine() ?: break
+                            val t = line.trim()
+                            if (t.startsWith("data:")) {
+                                val d = t.removePrefix("data:").trim()
+                                if (d == "[DONE]") break
+                                try {
+                                    val ch = JSONObject(d).optJSONArray("choices")?.optJSONObject(0)
+                                    val piece = ch?.optJSONObject("delta")?.optString("content").orEmpty()
+                                    if (piece.isNotEmpty() && piece != "null") {
+                                        sb.append(piece)
+                                        onChars?.invoke(sb.length)
+                                    }
+                                } catch (_: Exception) {}
+                            } else if (t.isNotEmpty() && !t.startsWith(":") && !t.startsWith("event:")) {
+                                raw.append(t)
+                            }
+                        }
                     }
+                    var out = sb.toString().trim()
+                    if (out.isEmpty() && raw.isNotEmpty()) {
+                        out = try {
+                            JSONObject(raw.toString()).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").trim()
+                        } catch (_: Exception) { "" }
+                    }
+                    if (out.isNotEmpty()) return out
+                    last = "ИИ вернул пустой ответ."
+                    continue
+                }
+                val text = (conn.errorStream ?: conn.inputStream).bufferedReader().use { it.readText() }
+                when {
                     code == 401 || code == 403 -> throw AiException("Сервис $host не принял ключ (ошибка $code). Ответ: ${brief(text)}\nПроверь, что ключ и адрес сервиса от одного и того же места.")
                     code == 402 -> throw AiException("Сервис $host пишет, что на счёте нет денег (402). Ответ: ${brief(text)}")
                     code == 429 -> throw AiException("Сервис $host просит подождать (429). Попробуй через минуту.")
