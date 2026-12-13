@@ -36,6 +36,9 @@ class MainActivity : Activity() {
     private lateinit var aiStatus: TextView
     private lateinit var aiUrl: EditText
     private lateinit var aiModel: EditText
+    private lateinit var ghToken: EditText
+    private lateinit var ghRepo: EditText
+    private lateinit var ghStatus: TextView
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -181,6 +184,54 @@ class MainActivity : Activity() {
                 aiStatus.text = "Ключ ИИ удалён."
             }
         }
+        val ghTitle = label(14f, "#FFFFFF", true).apply { text = "Мастерская бота (по желанию)" }
+        val ghHelp = label(12f, "#8888A0").apply {
+            text = "Чтобы бот мог собирать игры в APK и запускать код, нужен ключ GitHub (fine-grained token) только на репозиторий мастерской, права Contents и Actions: Read and write. Вставляй его только сюда."
+        }
+        ghToken = EditText(this).apply {
+            setHint("Ключ GitHub")
+            setHintTextColor(Color.parseColor("#6C6C80"))
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        ghRepo = EditText(this).apply {
+            setHint("Репозиторий (владелец/имя)")
+            setHintTextColor(Color.parseColor("#6C6C80"))
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setSingleLine(true)
+            setText(getSharedPreferences("otto", MODE_PRIVATE).getString("gh_repo", "").orEmpty().ifEmpty { "g62485372-source/Otto-tyan-work" })
+        }
+        ghStatus = label(13f, "#B8B8C8")
+        val ghSave = Button(this).apply {
+            text = "Сохранить ключ GitHub"
+            setOnClickListener {
+                val k = Regex("github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,}").find(ghToken.text.toString())?.value
+                if (k == null) {
+                    ghStatus.text = "Не похоже на ключ GitHub. Вставь его целиком (начинается с github_pat_ или ghp_)."
+                } else {
+                    val repo = ghRepo.text.toString().trim()
+                    getSharedPreferences("otto", MODE_PRIVATE).edit().putString("gh_token", k).putString("gh_repo", repo).apply()
+                    ghToken.setText("")
+                    ghStatus.text = "Проверяю доступ…"
+                    Thread {
+                        val res = try { "Подключено: " + GitHubWork(k, repo).check() } catch (e: Exception) { "Ключ сохранён, но проверка не прошла: " + e.message }
+                        runOnUiThread { ghStatus.text = res }
+                    }.start()
+                }
+            }
+        }
+        val ghOff = Button(this).apply {
+            text = "Убрать ключ GitHub"
+            setOnClickListener {
+                getSharedPreferences("otto", MODE_PRIVATE).edit().remove("gh_token").apply()
+                ghStatus.text = "Ключ GitHub удалён."
+            }
+        }
+        ghStatus.text = if (getSharedPreferences("otto", MODE_PRIVATE).getString("gh_token", "").isNullOrEmpty()) "Не подключена." else "Ключ GitHub сохранён."
+
         val botBg = Button(this).apply {
             text = "Работа в фоне (батарея)"
             setOnClickListener {
@@ -233,6 +284,25 @@ class MainActivity : Activity() {
         ))
         root.addView(space(8))
         root.addView(aiStatus)
+        root.addView(space(24))
+        root.addView(ghTitle)
+        root.addView(space(8))
+        root.addView(ghHelp)
+        root.addView(space(8))
+        root.addView(ghToken, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
+        root.addView(ghRepo, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
+        root.addView(ghSave, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52),
+        ))
+        root.addView(ghOff, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52),
+        ))
+        root.addView(space(8))
+        root.addView(ghStatus)
         root.addView(space(24))
         root.addView(hint)
 

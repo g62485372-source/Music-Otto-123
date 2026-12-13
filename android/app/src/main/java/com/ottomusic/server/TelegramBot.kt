@@ -285,7 +285,7 @@ class TelegramBot(
         return "забыто записей: ${l.size - keep.size}"
     }
 
-    private val actRe = Regex("(?m)^[ \\t]*(ПОИСК|БИБЛИОТЕКА|ПЕСНЯ|ПОМНИ|ЗАБУДЬ|ДУБЛИКАТЫ)[ \\t]*:[ \\t]*(.*)$")
+    private val actRe = Regex("(?m)^[ \\t]*(ПОИСК|БИБЛИОТЕКА|ПЕСНЯ|ПОМНИ|ЗАБУДЬ|ДУБЛИКАТЫ|СОБЕРИ|ЗАПУСТИ|ЧИТАЙ|ПРОЕКТЫ)[ \\t]*:[ \\t]*(.*)$")
 
     private fun lineOf(t: Track): String {
         val s = t.durationMs / 1000
@@ -383,18 +383,206 @@ class TelegramBot(
         }
     }
 
-    private fun runAction(tk: String, owner: Long, name: String, arg: String): String = when (name) {
+    private fun runAction(tk: String, owner: Long, name: String, arg: String, files: MutableMap<String, String>): String = when (name) {
         "ПОИСК" -> webSearch(arg)
         "БИБЛИОТЕКА" -> libraryInfo(arg)
         "ПЕСНЯ" -> sendSong(tk, owner, arg)
         "ПОМНИ" -> memAdd(arg)
         "ЗАБУДЬ" -> memForget(arg)
         "ДУБЛИКАТЫ" -> dupInfo()
+        "СОБЕРИ" -> buildApk(tk, owner, arg, files)
+        "ЗАПУСТИ" -> runCode(tk, owner, arg, files)
+        "ЧИТАЙ" -> readRepo(arg)
+        "ПРОЕКТЫ" -> listProjects()
         else -> "неизвестное действие"
     }
 
+    // ───────── Мастерская: сборка игр в APK и запуск кода через GitHub ─────────
+
+    private val chatLock = java.util.concurrent.locks.ReentrantLock()
+    private val fixTries = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val fileRe = Regex("^ФАЙЛ:[ \\t]*(\\S+)[ \\t]*\\r?\\n```[^\\n]*\\n(.*?)\\r?\\n```[ \\t]*$", setOf(RegexOption.MULTILINE, RegexOption.DOT_MATCHES_ALL))
+
+    private fun gh(): GitHubWork? {
+        val t = prefs.getString("gh_token", "").orEmpty()
+        if (t.isEmpty()) return null
+        return GitHubWork(t, prefs.getString("gh_repo", "").orEmpty().ifEmpty { "g62485372-source/Otto-tyan-work" })
+    }
+
+    private fun newJob() = "j" + System.currentTimeMillis() / 1000
+
+    private fun sanitizeName(s: String): String {
+        val n = s.lowercase().replace(Regex("[^a-z0-9_-]+"), "-").trim('-').take(30)
+        return n.ifEmpty { "game" }
+    }
+
+    /** Путь файла относительно папки проекта. Лишние «projects/имя/» отрезаем. */
+    private fun normPath(p0: String): String? {
+        var p = p0.trim().trimStart('/')
+        if (p.startsWith("projects/") || p.startsWith("runs/")) p = p.split("/").drop(2).joinToString("/")
+        if (p.isEmpty() || p.length > 80 || p.contains("..") || p.endsWith("/")) return null
+        if (!Regex("^[A-Za-z0-9_][A-Za-z0-9_./-]*$").matches(p)) return null
+        return p
+    }
+
+    private fun pushFiles(g: GitHubWork, dir: String, files: Map<String, String>): String? {
+        if (files.values.sumOf { it.length } > 600_000) return "Файлы слишком большие (больше 600 тысяч знаков)."
+        for ((raw, content) in files) {
+            val p = normPath(raw) ?: return "Недопустимое имя файла: $raw"
+            g.putFile("$dir/$p", content)
+        }
+        return null
+    }
+
+    private fun buildApk(tk: String, owner: Long, arg: String, files: MutableMap<String, String>): String {
+        val g = gh() ?: return "Ключ GitHub не задан в приложении Music Otto, собрать нельзя. Скажи пользователю добавить его в приложении."
+        val parts = arg.split("|")
+        val name = sanitizeName(parts[0].trim())
+        val title = parts.getOrNull(1)?.trim().orEmpty().ifEmpty { name }
+        return try {
+            if (files.isNotEmpty()) {
+                val err = pushFiles(g, "projects/$name", files)
+                if (err != null) return err
+                files.clear()
+            }
+            val job = newJob()
+            g.dispatch("build-apk.yml", mapOf("job" to job, "project" to name, "title" to title))
+            watch(tk, owner, "apk", job, name, title)
+            "Сборка «$title» запущена (задание $job), занимает 2–5 минут. APK придёт в чат сам. Скажи пользователю это коротко."
+        } catch (e: Exception) {
+            "Не получилось запустить сборку: ${e.message}"
+        }
+    }
+
+    private fun runCode(tk: String, owner: Long, arg: String, files: MutableMap<String, String>): String {
+        val g = gh() ?: return "Ключ GitHub не задан в приложении Music Otto, запустить код нельзя."
+        val lang = when (arg.trim().lowercase()) {
+            "python", "python3", "py" -> "python"
+            "node", "nodejs", "js" -> "node"
+            "bash", "sh" -> "bash"
+            else -> return "Язык «$arg» не поддерживается: используй python, node или bash."
+        }
+        val main = mapOf("python" to "main.py", "node" to "main.js", "bash" to "main.sh").getValue(lang)
+        if (files.keys.none { normPath(it) == main }) return "Не хватает файла $main. Пришли код блоком «ФАЙЛ: $main»."
+        return try {
+            val job = newJob()
+            val err = pushFiles(g, "runs/$job", files)
+            if (err != null) return err
+            files.clear()
+            g.dispatch("run-code.yml", mapOf("job" to job, "lang" to lang))
+            watch(tk, owner, "code", job, job, job)
+            "Код запущен в облаке (задание $job), до 10 минут. Результат придёт тебе сообщением. Скажи пользователю это коротко."
+        } catch (e: Exception) {
+            "Не получилось запустить код: ${e.message}"
+        }
+    }
+
+    private fun readRepo(path: String): String {
+        val g = gh() ?: return "Ключ GitHub не задан."
+        val p = path.trim().trimStart('/')
+        if (!(p.startsWith("projects/") || p.startsWith("runs/")) || p.contains("..")) return "Читать можно только файлы из projects/ и runs/."
+        return try {
+            val t = g.readFile(p) ?: return "Такого файла нет."
+            if (t.length > 14000) t.take(14000) + "\n…(файл длиннее, показаны первые 14000 знаков)" else t
+        } catch (e: Exception) { "Не получилось прочитать: ${e.message}" }
+    }
+
+    private fun listProjects(): String {
+        val g = gh() ?: return "Ключ GitHub не задан."
+        return try {
+            val l = g.listDir("projects")
+            if (l.isEmpty()) "Проектов пока нет." else "Проекты: " + l.joinToString(", ")
+        } catch (e: Exception) { "Не получилось: ${e.message}" }
+    }
+
+    private fun uploadBytes(tk: String, owner: Long, name: String, mime: String, data: ByteArray, caption: String) {
+        val boundary = "----otto" + System.currentTimeMillis()
+        val conn = URL("https://api.telegram.org/bot$tk/sendDocument").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 15000
+            conn.readTimeout = 120000
+            conn.doOutput = true
+            conn.setChunkedStreamingMode(64 * 1024)
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            conn.outputStream.use { out ->
+                fun field(n: String, v: String) {
+                    out.write(("--$boundary\r\nContent-Disposition: form-data; name=\"$n\"\r\n\r\n$v\r\n").toByteArray())
+                }
+                field("chat_id", owner.toString())
+                field("caption", caption.take(900))
+                out.write(("--$boundary\r\nContent-Disposition: form-data; name=\"document\"; filename=\"$name\"\r\nContent-Type: $mime\r\n\r\n").toByteArray())
+                out.write(data)
+                out.write("\r\n--$boundary--\r\n".toByteArray())
+            }
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)).bufferedReader().use { it.readText() }
+            if (!JSONObject(text).optBoolean("ok")) throw IOException(JSONObject(text).optString("description", "ошибка $code"))
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** Ждёт задание в фоне; готовый файл или результат присылает сам, ошибки сборки отдаёт ИИ на исправление. */
+    private fun watch(tk: String, owner: Long, kind: String, job: String, project: String, title: String) {
+        Thread {
+            try {
+                val g = gh() ?: return@Thread
+                val run = g.waitRun(job)
+                val assets = g.assets(job)
+                if (kind == "apk") {
+                    val apk = assets.firstOrNull { it.name.endsWith(".apk") }
+                    if (apk != null) {
+                        if (apk.size > 49L * 1024 * 1024) {
+                            send(tk, owner, "Игра «$title» собралась, но файл больше 50 МБ, Telegram такой не принимает.")
+                            return@Thread
+                        }
+                        uploadBytes(tk, owner, "$project.apk", "application/vnd.android.package-archive", g.download(apk.id), "«$title» готова ✓ Установи файл и открой.")
+                        fixTries.remove(project)
+                        chatLock.lock()
+                        try {
+                            history.add("assistant" to "[Игра «$title» (проект $project) собрана, APK отправлен пользователю.]")
+                            while (history.size > 24) history.removeAt(0)
+                            saveHist()
+                        } finally { chatLock.unlock() }
+                    } else {
+                        val err = assets.firstOrNull { it.name.endsWith("error.txt") }
+                            ?.let { String(g.download(it.id), Charsets.UTF_8) }
+                            ?: "Сборка закончилась с результатом «${run.conclusion}». Лог: ${run.url}"
+                        val n = (fixTries[project] ?: 0) + 1
+                        fixTries[project] = n
+                        if (n <= 2) {
+                            send(tk, owner, "Сборка «$title» не удалась, пробую исправить (попытка $n)…")
+                            chat(tk, owner, "[Служебное сообщение от системы, не от пользователя] Сборка проекта «$project» не удалась. Ошибки:\n${err.take(3500)}\nЧтобы исправить, сначала прочитай код строкой «ЧИТАЙ: projects/$project/index.html», затем пришли ПОЛНЫЕ исправленные файлы блоками «ФАЙЛ:» и строку «СОБЕРИ: $project | $title». Если не можешь исправить, честно объясни пользователю коротко.", true)
+                        } else {
+                            fixTries.remove(project)
+                            send(tk, owner, "Не получилось собрать «$title» после нескольких попыток. Последняя ошибка:\n${err.take(1500)}")
+                        }
+                    }
+                } else {
+                    val out = assets.firstOrNull { it.name.endsWith("output.txt") }
+                        ?.let { String(g.download(it.id), Charsets.UTF_8) }
+                        ?: "(вывода нет, результат запуска: ${run.conclusion}, лог: ${run.url})"
+                    val zip = assets.firstOrNull { it.name.endsWith("out.zip") }
+                    if (zip != null && zip.size <= 49L * 1024 * 1024) {
+                        uploadBytes(tk, owner, "result.zip", "application/zip", g.download(zip.id), "Файлы после запуска кода")
+                    }
+                    chat(tk, owner, "[Служебное сообщение от системы, не от пользователя] Результат запуска твоего кода (задание $job):\n${out.take(3500)}\nОтветь пользователю по результату, коротко и по делу. Если код сломался, можешь исправить и запустить снова.", true)
+                }
+            } catch (e: Exception) {
+                send(tk, owner, "Не получилось дождаться результата: ${e.message}")
+            }
+        }.start()
+    }
+
     /** Обычный разговор: отвечает ИИ, если сохранён его ключ. */
-    private fun chat(tk: String, owner: Long, text: String) {
+    private fun chat(tk: String, owner: Long, text: String, synthetic: Boolean = false) {
+        if (!synthetic) fixTries.clear()
+        chatLock.lock()
+        try { chatLocked(tk, owner, text) } finally { chatLock.unlock() }
+    }
+
+    private fun chatLocked(tk: String, owner: Long, text: String) {
         val key = prefs.getString("ai_key", "").orEmpty()
         if (key.isEmpty()) {
             send(tk, owner, "Пришли мне песню (или перешли из канала) файлом-аудио. Команды: /help\nЧтобы я умел болтать, в приложении на телефоне можно сохранить ключ ИИ.")
@@ -429,7 +617,7 @@ class TelegramBot(
             sys.append("Если спросят, какая ты модель, назови «$modelName» и сервис. Не выдавай себя за другую модель (GPT, Claude и т.п.); ")
             sys.append("если не уверена, что именно стоит за названием на стороне сервиса, так и скажи.\n")
             sys.append("Ты не можешь управлять плеером на ПК и удалять файлы. Не выдумывай песни, которых нет в данных библиотеки.\n")
-            sys.append("ДЕЙСТВИЯ. Чтобы что-то сделать, ответь строками вида «НАЗВАНИЕ: аргумент» (каждое действие с новой строки, без другого текста, до 3 за раз). Я выполню и вернусь с результатом:\n")
+            sys.append("ДЕЙСТВИЯ. Чтобы что-то сделать, ответь строками вида «НАЗВАНИЕ: аргумент» (каждое действие с новой строки, до 3 за раз; кроме файловых блоков другого текста не пиши). Я выполню и вернусь с результатом:\n")
             sys.append("ПОИСК: запрос — найти свежие факты в интернете (новости, исполнитель, альбом, год, текст песни).\n")
             sys.append("БИБЛИОТЕКА: слова — найти песни в библиотеке по названию, исполнителю или альбому; без слов (пустой аргумент) вернёт общую сводку: сколько песен, частые исполнители, самые длинные.\n")
             sys.append("ПЕСНЯ: название и/или исполнитель — прислать пользователю аудиофайл песни в этот чат.\n")
@@ -437,6 +625,20 @@ class TelegramBot(
             sys.append("ПОМНИ: короткий факт — сохранить надолго (имя, любимые жанры и исполнители, просьбы). Используй, когда пользователь просит запомнить или явно говорит о своих устойчивых вкусах. Секреты (пароли, ключи) не запоминай.\n")
             sys.append("ЗАБУДЬ: слова — стереть записи памяти с этими словами («всё» — стереть всё).\n")
             sys.append("На обычную болтовню и простые вопросы отвечай обычным текстом, без действий. Команды бота: /status /count /last /find /help /ping /memory /forget.\n")
+            if (gh() != null) {
+                sys.append("МАСТЕРСКАЯ (работает через GitHub, доступна). Можешь делать игры и запускать код:\n")
+                sys.append("СОБЕРИ: имя | Название — собрать из HTML-игры Android-приложение (APK) и прислать пользователю файл; сборка идёт 2–5 минут, файл придёт сам. ")
+                sys.append("Перед строкой СОБЕРИ напиши файлы игры блоками такого вида (каждый файл отдельным блоком, полностью, без сокращений и без пропусков вроде «остальное как раньше»):\n")
+                sys.append("ФАЙЛ: index.html\n```html\n(здесь код)\n```\n")
+                sys.append("Правила игры: имя латиницей без пробелов; обязательный файл index.html (можно добавить js/css-файлы блоками ФАЙЛ:); никаких внешних библиотек и CDN, всё должно работать без интернета; ")
+                sys.append("игра для телефона: <meta name=viewport>, адаптивный размер на весь экран, управление касанием (крупные кнопки или свайпы), без наведения мыши; рекорд храни в localStorage; ")
+                sys.append("внутри кода не пиши тройные обратные кавычки; картинок-файлов нет, рисуй на canvas или SVG/эмодзи. Если пользователь просит приложение, которое не сделать на HTML (например, глубоко системное), честно скажи об ограничении.\n")
+                sys.append("ЗАПУСТИ: python — выполнить скрипт в облаке (python, node или bash; до 10 минут; есть интернет). Код пришли блоком «ФАЙЛ: main.py» (для node main.js, для bash main.sh), можно добавить другие файлы и requirements.txt. ")
+                sys.append("Всё, что скрипт сохранит в папку out/, придёт пользователю архивом, а вывод программы вернётся тебе сообщением.\n")
+                sys.append("ЧИТАЙ: projects/имя/index.html — прочитать файл из мастерской (чтобы изменить уже сделанную игру, сначала прочитай её, потом пришли исправленные файлы целиком).\n")
+                sys.append("ПРОЕКТЫ: — список сделанных игр.\n")
+                sys.append("После СОБЕРИ или ЗАПУСТИ не выдумывай результат: скажи, что запущено и что файл или ответ придёт сам. Сообщения «[Служебное сообщение от системы…]» приходят не от пользователя, это итог твоей работы.\n")
+            }
             if (mem.isNotEmpty()) {
                 sys.append("Что ты помнишь о пользователе:\n")
                 mem.forEach { sys.append("- $it\n") }
@@ -448,21 +650,25 @@ class TelegramBot(
             msgs.put(JSONObject().put("role", "user").put("content", text))
 
             val models = if (own.isNotEmpty()) listOf(own) else listOf("deepseek-flash", "deepseek-chat")
+            val files = LinkedHashMap<String, String>()
             var answer = askAi(key, models, msgs)
             var rounds = 0
-            while (rounds < 3) {
-                val acts = actRe.findAll(answer).map { it.groupValues[1] to it.groupValues[2].trim() }.toList().take(3)
+            while (rounds < 4) {
+                fileRe.findAll(answer).forEach { files[it.groupValues[1]] = it.groupValues[2] }
+                val plain = answer.replace(fileRe, "")
+                val acts = actRe.findAll(plain).map { it.groupValues[1] to it.groupValues[2].trim() }.toList().take(3)
                 if (acts.isEmpty()) break
                 rounds++
                 try { call(tk, "sendChatAction", JSONObject().put("chat_id", owner).put("action", "typing")) } catch (_: Exception) {}
                 val res = StringBuilder()
-                for ((name, arg) in acts) res.append("[$name: $arg]\n").append(runAction(tk, owner, name, arg)).append("\n\n")
+                for ((name, arg) in acts) res.append("[$name: $arg]\n").append(runAction(tk, owner, name, arg, files)).append("\n\n")
                 msgs.put(JSONObject().put("role", "assistant").put("content", answer))
                 msgs.put(JSONObject().put("role", "user").put("content",
                     "Результаты действий:\n$res\nТеперь ответь пользователю по-русски, коротко и тепло. Если нужно ещё действие, можешь его выполнить. Не упоминай служебные слова вроде ПОИСК."))
                 answer = askAi(key, models, msgs)
             }
-            answer = answer.replace(actRe, "").trim()
+            answer = answer.replace(fileRe, "").replace(actRe, "").trim()
+            if (files.isNotEmpty()) answer += "\n(Файлы я не отправила в сборку: забыла запустить. Напиши «собери».)"
             if (answer.isEmpty()) answer = "Готово."
             history.add("user" to text)
             history.add("assistant" to answer)
@@ -541,11 +747,11 @@ class TelegramBot(
             try {
                 conn.requestMethod = "POST"
                 conn.connectTimeout = 15000
-                conn.readTimeout = 60000
+                conn.readTimeout = 240000
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.setRequestProperty("Authorization", "Bearer $key")
-                val body = JSONObject().put("model", model).put("messages", msgs).put("max_tokens", 600).put("stream", false)
+                val body = JSONObject().put("model", model).put("messages", msgs).put("max_tokens", 6000).put("stream", false)
                 conn.outputStream.use { it.write(body.toString().toByteArray()) }
                 val code = conn.responseCode
                 val text = (if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)).bufferedReader().use { it.readText() }
@@ -622,6 +828,7 @@ class TelegramBot(
                         "Песен на телефоне: ${list.size}\n" +
                         "Принято за сеанс: ${BotState.saved}\n" +
                         "Разговор с ИИ: " + (if (prefs.getString("ai_key", "").isNullOrEmpty()) "не подключён" else "подключён") + "\n" +
+                        "Мастерская GitHub: " + (if (prefs.getString("gh_token", "").isNullOrEmpty()) "не подключена" else "подключена") + "\n" +
                         "Я сейчас: ${BotState.message.ifEmpty { "жду песни…" }}" +
                         "\nПоследний опрос Telegram: ${if (BotState.lastOk > 0) ((System.currentTimeMillis() - BotState.lastOk) / 1000).toString() + " с назад" else "ещё не было"}" +
                         "\nБез ограничений батареи: " + (if (context.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)) "да" else "НЕТ (из-за этого бот может засыпать)") +
