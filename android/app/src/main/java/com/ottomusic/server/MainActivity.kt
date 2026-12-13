@@ -109,7 +109,7 @@ class MainActivity : Activity() {
                 "Если Telegram у тебя работает через VPN, VPN должен быть включён на весь телефон."
         }
         botToken = EditText(this).apply {
-            hint = "Ключ бота"
+            setHint("Ключ бота")
             setHintTextColor(Color.parseColor("#6C6C80"))
             setTextColor(Color.WHITE)
             textSize = 14f
