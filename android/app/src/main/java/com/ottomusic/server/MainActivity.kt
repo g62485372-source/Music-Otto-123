@@ -208,11 +208,13 @@ class MainActivity : Activity() {
         }
         botToken.setText("")
         BotState.message = "Подключаюсь…"
+        prefs.edit().putBoolean("asked_battery", false).apply()
         if (ServerState.running) {
             startService(Intent(this, MusicServerService::class.java).setAction(MusicServerService.ACTION_BOT))
         } else {
             onButton()
         }
+        askBatteryExemption()
     }
 
     private fun onBotDisconnect() {

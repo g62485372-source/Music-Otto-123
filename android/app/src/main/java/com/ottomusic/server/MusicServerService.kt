@@ -174,7 +174,7 @@ class MusicServerService : Service() {
 
             registerNsd()
             watchNetwork()
-            val b = TelegramBot(this) {
+            val b = TelegramBot(this, { r.tracks() }) {
                 try {
                     r.refresh()
                     ServerState.trackCount = r.tracks().size
@@ -226,7 +226,10 @@ class MusicServerService : Service() {
         try {
             val cm = getSystemService(ConnectivityManager::class.java)
             val cb = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = scheduleNsdRefresh()
+                override fun onAvailable(network: Network) {
+                    scheduleNsdRefresh()
+                    bot?.poke()
+                }
                 override fun onLost(network: Network) = scheduleNsdRefresh()
             }
             cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)

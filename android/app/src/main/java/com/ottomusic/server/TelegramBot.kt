@@ -2,6 +2,7 @@ package com.ottomusic.server
 
 import android.content.ContentValues
 import android.content.Context
+import android.os.BatteryManager
 import android.provider.MediaStore
 import org.json.JSONObject
 import java.io.IOException
@@ -15,6 +16,8 @@ object BotState {
     @Volatile var username = ""
     @Volatile var paired = false
     @Volatile var saved = 0
+    @Volatile var lastOk = 0L
+    val recent = java.util.concurrent.ConcurrentLinkedDeque<String>()
 }
 
 private class BotAuthException : Exception()
@@ -25,7 +28,11 @@ private class BotConflictException : Exception()
  * (папка Music/Telegram Otto), а ПК забирает их как обычно по Wi-Fi.
  * Работает через обычный интернет телефона (если включён VPN, то через него).
  */
-class TelegramBot(private val context: Context, private val onSaved: () -> Unit) {
+class TelegramBot(
+    private val context: Context,
+    private val tracks: () -> List<Track>,
+    private val onSaved: () -> Unit,
+) {
 
     companion object {
         private const val MAX_BYTES = 20L * 1024 * 1024
@@ -70,6 +77,11 @@ class TelegramBot(private val context: Context, private val onSaved: () -> Unit)
         BotState.running = false
         thread?.interrupt()
         thread = null
+    }
+
+    /** Если связь «зависла» (смена сети, VPN), перезапускаем опрос. */
+    fun poke() {
+        if (BotState.running && token().isNotEmpty() && System.currentTimeMillis() - BotState.lastOk > 35000) restart()
     }
 
     private fun alive(gen: Int) = gen == generation
@@ -118,6 +130,20 @@ class TelegramBot(private val context: Context, private val onSaved: () -> Unit)
             BotState.message = "Нет связи с Telegram. Включи VPN на телефоне."
         }
 
+        try {
+            val cmds = org.json.JSONArray()
+            for ((c, d) in listOf(
+                "status" to "Что делает приложение сейчас",
+                "count" to "Сколько песен на телефоне",
+                "last" to "Последние принятые песни",
+                "find" to "Найти песню: /find название",
+                "help" to "Список команд",
+                "ping" to "Проверка связи",
+            )) cmds.put(JSONObject().put("command", c).put("description", d))
+            call(tk, "setMyCommands", JSONObject().put("commands", cmds))
+        } catch (_: Exception) {
+        }
+
         var owner = prefs.getLong("tg_owner", 0L)
         BotState.paired = owner != 0L
         var offset = prefs.getLong("tg_offset", 0L)
@@ -133,6 +159,7 @@ class TelegramBot(private val context: Context, private val onSaved: () -> Unit)
                     readTimeoutMs = 45000,
                 ) as? org.json.JSONArray
                 if (!alive(gen)) return
+                BotState.lastOk = System.currentTimeMillis()
                 if (BotState.message.startsWith("Нет связи") || BotState.message.startsWith("Подключаюсь")) {
                     BotState.message = "Жду песни…"
                 }
@@ -200,10 +227,63 @@ class TelegramBot(private val context: Context, private val onSaved: () -> Unit)
         }
         if (audio != null) {
             takeAudio(gen, tk, audio)
-        } else if (m.has("text") && !m.optString("text").startsWith("/start")) {
-            send(tk, owner, "Пришли мне песню (или перешли из канала) файлом-аудио. Текст я не понимаю.")
+        } else if (m.has("text")) {
+            command(tk, owner, m.optString("text").trim())
         }
         return owner
+    }
+
+    private fun command(tk: String, owner: Long, text: String) {
+        if (!text.startsWith("/")) {
+            send(tk, owner, "Пришли мне песню (или перешли из канала) файлом-аудио. Команды: /help")
+            return
+        }
+        val head = text.substringBefore(' ').substringBefore('@').lowercase()
+        val arg = text.substringAfter(' ', "").trim()
+        val list = tracks()
+        when (head) {
+            "/start", "/help" -> send(
+                tk, owner,
+                "Пересылай мне песни, я сохраню их на телефон.\n\n" +
+                    "/status: что делаю сейчас\n/count: сколько песен на телефоне\n" +
+                    "/last: последние принятые\n/find название: найти песню\n/ping: проверка связи",
+            )
+            "/ping" -> send(tk, owner, "На связи ✓")
+            "/count" -> send(tk, owner, "Песен на телефоне: ${list.size}")
+            "/last" -> {
+                val r = BotState.recent.toList().takeLast(10).reversed()
+                send(tk, owner, if (r.isEmpty()) "Пока ничего не принято за этот сеанс." else "Последние принятые:\n" + r.joinToString("\n") { "• $it" })
+            }
+            "/find" -> {
+                if (arg.isEmpty()) {
+                    send(tk, owner, "Напиши, что искать: /find название")
+                } else {
+                    val q = arg.lowercase()
+                    val hit = list.filter { (it.title + " " + it.artist).lowercase().contains(q) }
+                    send(
+                        tk, owner,
+                        if (hit.isEmpty()) "Ничего не нашёл по «$arg»."
+                        else "Нашёл ${hit.size}:\n" + hit.take(15).joinToString("\n") { "• " + (if (it.artist.isNotEmpty()) it.artist + " — " else "") + it.title } +
+                            if (hit.size > 15) "\n…и ещё ${hit.size - 15}" else "",
+                    )
+                }
+            }
+            "/status" -> {
+                val bm = context.getSystemService(BatteryManager::class.java)
+                val level = try { bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) } catch (_: Exception) { -1 }
+                val ips = ServerState.localAddresses()
+                send(
+                    tk, owner,
+                    "Сервер для ПК: " + (if (ServerState.running) "работает" else "остановлен") + "\n" +
+                        (if (ips.isNotEmpty()) "Адрес: " + ips.joinToString(", ") { "$it:${ServerState.PORT}" } + "\n" else "") +
+                        "Песен на телефоне: ${list.size}\n" +
+                        "Принято за сеанс: ${BotState.saved}\n" +
+                        "Я сейчас: ${BotState.message.ifEmpty { "жду песни…" }}" +
+                        (if (level >= 0) "\nЗаряд: $level%" else ""),
+                )
+            }
+            else -> send(tk, owner, "Такой команды нет. Список: /help")
+        }
     }
 
     private fun pickAudio(m: JSONObject): JSONObject? {
@@ -290,6 +370,8 @@ class TelegramBot(private val context: Context, private val onSaved: () -> Unit)
             }
             got++
             BotState.saved++
+            BotState.recent.addLast(clean)
+            while (BotState.recent.size > 20) BotState.recent.pollFirst()
             onSaved()
         } catch (e: BotAuthException) {
             throw e
