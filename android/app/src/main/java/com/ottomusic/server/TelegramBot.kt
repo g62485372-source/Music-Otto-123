@@ -176,6 +176,7 @@ class TelegramBot(
                         owner = handle(gen, tk, m, owner)
                     }
                 }
+                maybeProactive(tk, owner)
                 if ((got > 0 || failed > 0) && System.currentTimeMillis() - lastAudioAt > 3000 && owner != 0L) {
                     val parts = ArrayList<String>()
                     if (got > 0) parts.add("Принято песен: $got")
@@ -229,10 +230,68 @@ class TelegramBot(
         }
         if (audio != null) {
             takeAudio(gen, tk, audio)
+        } else if (m.has("photo")) {
+            photoChat(tk, owner, m)
         } else if (m.has("text")) {
             command(tk, owner, m.optString("text").trim())
         }
         return owner
+    }
+
+    /** Фото от пользователя: отдаём модели вместе с подписью (если модель умеет смотреть картинки). */
+    private fun photoChat(tk: String, owner: Long, m: JSONObject) {
+        try {
+            val arr = m.getJSONArray("photo")
+            var pick: JSONObject? = null
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                if (o.optInt("width") <= 1280) pick = o
+            }
+            val o = pick ?: arr.getJSONObject(0)
+            val info = call(tk, "getFile", JSONObject().put("file_id", o.getString("file_id"))) as JSONObject
+            val conn = URL("https://api.telegram.org/file/bot$tk/" + info.getString("file_path")).openConnection() as HttpURLConnection
+            val bytes = try {
+                conn.connectTimeout = 15000
+                conn.readTimeout = 30000
+                conn.inputStream.readBytes()
+            } finally {
+                conn.disconnect()
+            }
+            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            val cap = m.optString("caption").ifBlank { "Посмотри на это фото и расскажи, что на нём." }
+            chat(tk, owner, cap, false, b64)
+        } catch (e: Exception) {
+            send(tk, owner, "Не получилось получить фото: ${e.message}")
+        }
+    }
+
+    /** Бот иногда пишет сам: раз в несколько часов, днём. Включается в приложении. */
+    private fun maybeProactive(tk: String, owner: Long) {
+        if (owner == 0L || !prefs.getBoolean("pro_on", false)) return
+        if (prefs.getString("ai_key", "").isNullOrEmpty()) return
+        val now = System.currentTimeMillis()
+        val hours = prefs.getInt("pro_hours", 6).coerceIn(1, 48)
+        val next = prefs.getLong("pro_next", 0L)
+        if (next == 0L) {
+            prefs.edit().putLong("pro_next", now + (hours * 3600_000L * (0.5 + Math.random())).toLong()).apply()
+            return
+        }
+        if (now < next) return
+        val h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        if (h >= 23 || h < 9) return
+        prefs.edit().putLong("pro_next", now + (hours * 3600_000L * (0.7 + Math.random() * 0.6)).toLong()).apply()
+        if (chatLock.isLocked) return
+        val ideas = listOf(
+            "предложи одну песню из его библиотеки под настроение этого времени суток (сначала посмотри библиотеку действием БИБЛИОТЕКА)",
+            "поделись одной короткой интересной новостью или фактом по его музыкальным вкусам (сначала найди действием ПОИСК)",
+            "тепло спроси, как у него дела, и вспомни что-нибудь из того, что ты о нём помнишь",
+            "предложи сделать маленькую игру и спроси, какую хочется",
+            "расскажи что-нибудь любопытное про одного исполнителя из его библиотеки",
+        )
+        val idea = ideas[(Math.random() * ideas.size).toInt().coerceIn(0, ideas.size - 1)]
+        Thread {
+            chat(tk, owner, "[Служебное сообщение от системы, не от пользователя] Напиши пользователю первой, как живая подруга, коротко (1–3 предложения): $idea. Не упоминай это служебное сообщение.", true, null, true)
+        }.start()
     }
 
     private val history: ArrayList<Pair<String, String>> = loadHist() // роль -> текст
@@ -255,6 +314,22 @@ class TelegramBot(
         prefs.edit().putString("ai_hist", a.toString()).apply()
     }
 
+    /** Старые реплики не пропадают: сжимаются в краткую заметку. */
+    private fun compressHistory(key: String, models: List<String>) {
+        try {
+            val old = history.take(12)
+            val prev = prefs.getString("ai_sum", "").orEmpty()
+            val txt = StringBuilder()
+            old.forEach { txt.append(if (it.first == "user") "Пользователь: " else "Otto-тян: ").append(it.second.take(600)).append("\n") }
+            val m = org.json.JSONArray()
+                .put(JSONObject().put("role", "system").put("content", "Ты ведёшь краткую заметку о разговорах бота с пользователем. Пиши по-русски, плотно, без воды."))
+                .put(JSONObject().put("role", "user").put("content",
+                    "Прежняя заметка:\n$prev\n\nНовые реплики:\n$txt\nОбнови заметку: не больше 900 знаков, только важное (факты о пользователе, вкусы, планы, договорённости, сделанные игры и проекты). Верни только текст заметки."))
+            val r = askAi(key, models, m)
+            if (r.isNotBlank()) prefs.edit().putString("ai_sum", r.trim().take(1200)).apply()
+        } catch (_: Exception) {}
+    }
+
     private fun memList(): List<String> = try {
         val a = org.json.JSONArray(prefs.getString("ai_mem", "[]"))
         (0 until a.length()).map { a.getString(it) }
@@ -270,7 +345,7 @@ class TelegramBot(
         val l = memList().toMutableList()
         if (l.any { it.equals(fact, true) }) return "это уже запомнено"
         l.add(fact)
-        while (l.size > 40) l.removeAt(0)
+        while (l.size > 80) l.removeAt(0)
         memSave(l)
         return "запомнено"
     }
@@ -285,7 +360,7 @@ class TelegramBot(
         return "забыто записей: ${l.size - keep.size}"
     }
 
-    private val actRe = Regex("(?m)^[ \\t]*(ПОИСК|БИБЛИОТЕКА|ПЕСНЯ|ПОМНИ|ЗАБУДЬ|ДУБЛИКАТЫ|СОБЕРИ|ЗАПУСТИ|ЧИТАЙ|ПРОЕКТЫ)[ \\t]*:[ \\t]*(.*)$")
+    private val actRe = Regex("(?m)^[ \\t*_>#`-]*(ПОИСК|БИБЛИОТЕКА|ПЕСНЯ|ПОМНИ|ЗАБУДЬ|ДУБЛИКАТЫ|СОБЕРИ|ЗАПУСТИ|ЧИТАЙ|ПРОЕКТЫ|ОТКРОЙ)[ \\t*_]*:[ \\t*_]*(.*)$")
 
     private fun lineOf(t: Track): String {
         val s = t.durationMs / 1000
@@ -394,6 +469,7 @@ class TelegramBot(
         "ЗАПУСТИ" -> runCode(tk, owner, arg, files)
         "ЧИТАЙ" -> readRepo(arg)
         "ПРОЕКТЫ" -> listProjects()
+        "ОТКРОЙ" -> openPage(arg)
         else -> "неизвестное действие"
     }
 
@@ -543,6 +619,7 @@ class TelegramBot(
                         uploadBytes(tk, owner, "$project.apk", "application/vnd.android.package-archive", g.download(apk.id), "«$title» готова ✓ Установи файл и открой.")
                         prog.finish("Готово ✓")
                         fixTries.remove(project)
+                        memAdd("Собрана игра «$title» (проект $project)")
                         chatLock.lock()
                         try {
                             history.add("assistant" to "[Игра «$title» (проект $project) собрана, APK отправлен пользователю.]")
@@ -623,13 +700,13 @@ class TelegramBot(
         }
     }
 
-    private fun chat(tk: String, owner: Long, text: String, synthetic: Boolean = false) {
+    private fun chat(tk: String, owner: Long, text: String, synthetic: Boolean = false, image: String? = null, silent: Boolean = false) {
         if (!synthetic) fixTries.clear()
         chatLock.lock()
-        try { chatLocked(tk, owner, text) } finally { chatLock.unlock() }
+        try { chatLocked(tk, owner, text, image, silent) } finally { chatLock.unlock() }
     }
 
-    private fun chatLocked(tk: String, owner: Long, text: String) {
+    private fun chatLocked(tk: String, owner: Long, text: String, image: String?, silent: Boolean) {
         val key = prefs.getString("ai_key", "").orEmpty()
         if (key.isEmpty()) {
             send(tk, owner, "Пришли мне песню (или перешли из канала) файлом-аудио. Команды: /help\nЧтобы я умел болтать, в приложении на телефоне можно сохранить ключ ИИ.")
@@ -642,7 +719,7 @@ class TelegramBot(
             prog.set(10)
         }
         timer.isDaemon = true
-        timer.start()
+        if (!silent) timer.start()
         try {
             val list = tracks()
             val w = words(text).filter { it.length >= 3 }
@@ -670,15 +747,18 @@ class TelegramBot(
             sys.append("Приложение Music Otto версии $ver живёт на телефоне пользователя и раздаёт музыку его Windows-плееру. ")
             sys.append("Если спросят, какая ты модель, назови «$modelName» и сервис. Не выдавай себя за другую модель (GPT, Claude и т.п.); ")
             sys.append("если не уверена, что именно стоит за названием на стороне сервиса, так и скажи.\n")
+            sys.append("Сейчас " + java.text.SimpleDateFormat("d MMMM yyyy, EEEE, HH:mm", java.util.Locale("ru")).format(java.util.Date()) + " (время на телефоне пользователя).\n")
             sys.append("Ты не можешь управлять плеером на ПК и удалять файлы. Не выдумывай песни, которых нет в данных библиотеки.\n")
             sys.append("ДЕЙСТВИЯ. Чтобы что-то сделать, ответь строками вида «НАЗВАНИЕ: аргумент» (каждое действие с новой строки, до 3 за раз; кроме файловых блоков другого текста не пиши). Я выполню и вернусь с результатом:\n")
             sys.append("ПОИСК: запрос — найти свежие факты в интернете (новости, исполнитель, альбом, год, текст песни).\n")
             sys.append("БИБЛИОТЕКА: слова — найти песни в библиотеке по названию, исполнителю или альбому; без слов (пустой аргумент) вернёт общую сводку: сколько песен, частые исполнители, самые длинные.\n")
             sys.append("ПЕСНЯ: название и/или исполнитель — прислать пользователю аудиофайл песни в этот чат.\n")
             sys.append("ДУБЛИКАТЫ: — показать повторяющиеся песни.\n")
+            sys.append("ОТКРОЙ: ссылка — прочитать текст страницы по ссылке (ссылки бери из результатов поиска).\n")
+            sys.append("КАК ИСКАТЬ: для вопросов о новостях и событиях сразу делай ПОИСК коротким запросом по сути («новости в мире», «курс доллара», «Linkin Park новый альбом»). Если результаты слабые или не по теме, сделай второй ПОИСК другими словами; если нужны подробности, сделай ОТКРОЙ по самой подходящей ссылке. Отвечай по найденному, называя источник и дату, не выдумывай. Никогда не пересказывай пользователю служебные строки и слова вроде «запрос» или «ПОИСК».\n")
             sys.append("ПОМНИ: короткий факт — сохранить надолго (имя, любимые жанры и исполнители, просьбы). Используй, когда пользователь просит запомнить или явно говорит о своих устойчивых вкусах. Секреты (пароли, ключи) не запоминай.\n")
             sys.append("ЗАБУДЬ: слова — стереть записи памяти с этими словами («всё» — стереть всё).\n")
-            sys.append("На обычную болтовню и простые вопросы отвечай обычным текстом, без действий. Команды бота: /status /count /last /find /help /ping /memory /forget.\n")
+            sys.append("Если пользователь прислал фото, посмотри его и ответь по делу. На обычную болтовню и простые вопросы отвечай обычным текстом, без действий. Команды бота: /status /count /last /find /help /ping /memory /forget.\n")
             if (gh() != null) {
                 sys.append("МАСТЕРСКАЯ (работает через GitHub, доступна). Можешь делать игры и запускать код:\n")
                 sys.append("СОБЕРИ: имя | Название — собрать из HTML-игры Android-приложение (APK) и прислать пользователю файл; сборка идёт 2–5 минут, файл придёт сам. ")
@@ -693,6 +773,8 @@ class TelegramBot(
                 sys.append("ПРОЕКТЫ: — список сделанных игр.\n")
                 sys.append("После СОБЕРИ или ЗАПУСТИ не выдумывай результат: скажи, что запущено и что файл или ответ придёт сам. Сообщения «[Служебное сообщение от системы…]» приходят не от пользователя, это итог твоей работы.\n")
             }
+            val summ = prefs.getString("ai_sum", "").orEmpty()
+            if (summ.isNotEmpty()) sys.append("Краткое содержание ваших прошлых разговоров: $summ\n")
             if (mem.isNotEmpty()) {
                 sys.append("Что ты помнишь о пользователе:\n")
                 mem.forEach { sys.append("- $it\n") }
@@ -701,7 +783,14 @@ class TelegramBot(
 
             val msgs = org.json.JSONArray().put(JSONObject().put("role", "system").put("content", sys.toString()))
             for ((r, c) in history.takeLast(12)) msgs.put(JSONObject().put("role", r).put("content", c))
-            msgs.put(JSONObject().put("role", "user").put("content", text))
+            if (image != null) {
+                val parts = org.json.JSONArray()
+                    .put(JSONObject().put("type", "text").put("text", text))
+                    .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$image")))
+                msgs.put(JSONObject().put("role", "user").put("content", parts))
+            } else {
+                msgs.put(JSONObject().put("role", "user").put("content", text))
+            }
 
             val models = if (own.isNotEmpty()) listOf(own) else listOf("deepseek-flash", "deepseek-chat")
             val files = LinkedHashMap<String, String>()
@@ -709,7 +798,7 @@ class TelegramBot(
             var lastTick = 0L
             var answer = askAi(key, models, msgs) { n ->
                 val now = System.currentTimeMillis()
-                if (now - startedAt > 6000 && now - lastTick > 3000) {
+                if (!silent && now - startedAt > 6000 && now - lastTick > 3000) {
                     lastTick = now
                     prog.set(10 + minOf(30, n * 30 / 9000), "Пишу…")
                 }
@@ -733,13 +822,16 @@ class TelegramBot(
             answer = answer.replace(fileRe, "").replace(actRe, "").trim()
             if (files.isNotEmpty()) answer += "\n(Файлы я не отправила в сборку: забыла запустить. Напиши «собери».)"
             if (answer.isEmpty()) answer = "Готово."
-            history.add("user" to text)
+            history.add("user" to (if (image != null) "[прислал фото] $text" else text))
             history.add("assistant" to answer)
-            while (history.size > 24) history.removeAt(0)
+            if (history.size > 24) {
+                compressHistory(key, models)
+                while (history.size > 24) history.removeAt(0)
+            }
             saveHist()
             send(tk, owner, answer.take(3500))
         } catch (e: AiException) {
-            send(tk, owner, e.message ?: "ИИ не ответил.")
+            send(tk, owner, (e.message ?: "ИИ не ответил.") + (if (image != null) "\n(Возможно, эта модель не умеет смотреть картинки. Выбери в приложении модель, которая понимает изображения.)" else ""))
         } catch (e: Exception) {
             send(tk, owner, "ИИ сейчас недоступен (нет связи или сервис занят). Попробуй позже.")
         } finally {
@@ -763,44 +855,122 @@ class TelegramBot(
         .replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ")
         .replace(Regex("\\s+"), " ").trim()
 
-    private fun httpGet(url: String): String {
+    private fun httpGet(url: String, maxChars: Int = 2_000_000): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 12000
             conn.readTimeout = 20000
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) MusicOtto")
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36")
+            conn.setRequestProperty("Accept-Language", "ru,en;q=0.8")
             if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
-            return conn.inputStream.bufferedReader().use { it.readText() }
+            val sb = StringBuilder()
+            conn.inputStream.bufferedReader().use { r ->
+                val buf = CharArray(8192)
+                while (sb.length < maxChars) {
+                    val n = r.read(buf)
+                    if (n < 0) break
+                    sb.append(buf, 0, n)
+                }
+            }
+            return sb.toString()
         } finally {
             conn.disconnect()
         }
     }
 
-    /** Поиск в интернете без ключей: сначала DuckDuckGo, запасной вариант — Википедия. */
+    private fun cleanRss(s: String): String {
+        var t = s.replace("<![CDATA[", "").replace("]]>", "")
+        repeat(2) {
+            t = t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ").replace("&amp;", "&")
+        }
+        return t.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun rssTag(b: String, n: String): String {
+        val v = Regex("<$n[^>]*>(.*?)</$n>", RegexOption.DOT_MATCHES_ALL).find(b)?.groupValues?.get(1) ?: return ""
+        return cleanRss(v)
+    }
+
+    private fun rssLines(url: String, max: Int, withLink: Boolean): List<String> {
+        val xml = httpGet(url)
+        val out = ArrayList<String>()
+        for (m in Regex("<item>(.*?)</item>", RegexOption.DOT_MATCHES_ALL).findAll(xml)) {
+            val b = m.groupValues[1]
+            val title = rssTag(b, "title")
+            if (title.isEmpty()) continue
+            val date = rssTag(b, "pubDate").take(22)
+            val desc = rssTag(b, "description").take(240)
+            val link = rssTag(b, "link")
+            val sb = StringBuilder("- ")
+            if (date.isNotEmpty()) sb.append("[").append(date).append("] ")
+            sb.append(title)
+            if (desc.isNotEmpty() && !desc.startsWith(title.take(20))) sb.append(": ").append(desc)
+            if (withLink && link.startsWith("http")) sb.append(" <").append(link).append(">")
+            out.add(sb.toString())
+            if (out.size >= max) break
+        }
+        return out
+    }
+
+    private fun ddgLines(enc: String): List<String> {
+        val html = httpGet("https://html.duckduckgo.com/html/?q=$enc")
+        val titles = Regex("class=\"result__a\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL).findAll(html).map { clean(it.groupValues[1]) }.toList()
+        val snips = Regex("class=\"result__snippet\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL).findAll(html).map { clean(it.groupValues[1]) }.toList()
+        val out = ArrayList<String>()
+        for (i in 0 until minOf(6, titles.size)) out.add("- " + titles[i] + (if (i < snips.size) ": " + snips[i] else ""))
+        return out
+    }
+
+    private fun wikiLines(enc: String): List<String> {
+        val j = JSONObject(httpGet("https://ru.wikipedia.org/w/api.php?action=query&list=search&srsearch=$enc&format=json&srlimit=4"))
+        val arr = j.getJSONObject("query").getJSONArray("search")
+        return (0 until arr.length()).map { val o = arr.getJSONObject(it); "- " + o.optString("title") + ": " + clean(o.optString("snippet")) }
+    }
+
+    private val newsStop = setOf("новости", "новость", "последние", "последняя", "свежие", "свежая", "главные", "сегодня", "сейчас", "что", "происходит", "случилось", "нового", "в", "мире", "мир", "мировые", "про", "за", "день", "сегодняшние", "news", "latest", "today", "world")
+
+    /** Поиск без ключей: новости (Google News), сайты (Bing RSS), запасные — DuckDuckGo и Википедия. */
     private fun webSearch(q: String): String {
         val enc = java.net.URLEncoder.encode(q, "UTF-8")
-        val out = StringBuilder()
-        try {
-            val html = httpGet("https://html.duckduckgo.com/html/?q=$enc")
-            val titles = Regex("class=\"result__a\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL).findAll(html).map { clean(it.groupValues[1]) }.toList()
-            val snips = Regex("class=\"result__snippet\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL).findAll(html).map { clean(it.groupValues[1]) }.toList()
-            for (i in 0 until minOf(5, titles.size)) {
-                out.append("- ").append(titles[i])
-                if (i < snips.size) out.append(": ").append(snips[i])
-                out.append("\n")
-            }
-        } catch (_: Exception) {}
-        if (out.isEmpty()) {
-            try {
-                val j = JSONObject(httpGet("https://ru.wikipedia.org/w/api.php?action=query&list=search&srsearch=$enc&format=json&srlimit=4"))
-                val arr = j.getJSONObject("query").getJSONArray("search")
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    out.append("- ").append(o.optString("title")).append(": ").append(clean(o.optString("snippet"))).append("\n")
-                }
-            } catch (_: Exception) {}
+        val low = q.lowercase()
+        val out = ArrayList<String>()
+        fun add(f: () -> List<String>) {
+            if (out.size >= 7) return
+            try { out.addAll(f()) } catch (_: Exception) {}
         }
-        return if (out.isEmpty()) "(поиск ничего не вернул или нет связи)" else out.toString().take(3000)
+        val newsy = Regex("новост|происход|случил|сегодня|последн|свеж|news|latest|событи").containsMatchIn(low)
+        if (newsy) {
+            val rest = words(low).filter { it !in newsStop }
+            val world = Regex("в мире|миров|world").containsMatchIn(low)
+            add {
+                when {
+                    rest.isEmpty() && world -> rssLines("https://news.google.com/rss/headlines/section/topic/WORLD?hl=ru&gl=RU&ceid=RU:ru", 8, false)
+                    rest.isEmpty() -> rssLines("https://news.google.com/rss?hl=ru&gl=RU&ceid=RU:ru", 8, false)
+                    else -> rssLines("https://news.google.com/rss/search?q=$enc&hl=ru&gl=RU&ceid=RU:ru", 8, false)
+                }
+            }
+            add { rssLines("https://www.bing.com/news/search?q=$enc&format=RSS&setlang=ru", 5, true) }
+        }
+        add { rssLines("https://www.bing.com/search?q=$enc&format=rss&setlang=ru", 6, true) }
+        add { ddgLines(enc) }
+        add { wikiLines(enc) }
+        val df = java.text.SimpleDateFormat("d MMMM yyyy, HH:mm", java.util.Locale("ru"))
+        return if (out.isEmpty()) "(поиск ничего не вернул или нет связи)"
+        else ("Результаты поиска на " + df.format(java.util.Date()) + ":\n" + out.joinToString("\n")).take(5000)
+    }
+
+    /** Открыть страницу по ссылке и вернуть её текст. */
+    private fun openPage(url: String): String {
+        val u = url.trim().trim('<', '>', '"', ' ')
+        if (!u.startsWith("http")) return "Нужна ссылка, которая начинается с http."
+        return try {
+            var html = httpGet(u, 700_000)
+            html = html.replace(Regex("(?is)<(script|style|noscript|svg|head)[^>]*>.*?</\\1>"), " ")
+            val text = cleanRss(html)
+            if (text.isEmpty()) "Страница пустая или закрыта." else "Текст страницы $u:\n" + text.take(7000)
+        } catch (e: Exception) {
+            "Не получилось открыть страницу: ${e.message}"
+        }
     }
 
     private fun brief(t: String): String = t.replace(Regex("\\s+"), " ").take(160)
@@ -886,10 +1056,12 @@ class TelegramBot(
             "/ping" -> send(tk, owner, "На связи ✓")
             "/memory" -> {
                 val m = memList()
-                send(tk, owner, if (m.isEmpty()) "Пока я ничего о тебе не запомнила. Скажи «запомни, что …»." else "Я помню:\n" + m.joinToString("\n") { "• $it" })
+                val sm = prefs.getString("ai_sum", "").orEmpty()
+                send(tk, owner, if (m.isEmpty() && sm.isEmpty()) "Пока я ничего о тебе не запомнила. Скажи «запомни, что …»." else
+                    "Я помню:\n" + m.joinToString("\n") { "• $it" } + (if (sm.isNotEmpty()) "\n\nКратко о наших разговорах: $sm" else ""))
             }
             "/forget" -> {
-                memSave(emptyList()); history.clear(); saveHist()
+                memSave(emptyList()); history.clear(); saveHist(); prefs.edit().remove("ai_sum").apply()
                 send(tk, owner, "Всё забыла: и память, и разговор.")
             }
             "/count" -> send(tk, owner, "Песен на телефоне: ${list.size}")

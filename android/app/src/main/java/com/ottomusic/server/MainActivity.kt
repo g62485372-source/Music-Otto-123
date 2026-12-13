@@ -17,6 +17,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.text.InputType
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ScrollView
 import android.widget.LinearLayout
@@ -36,6 +37,8 @@ class MainActivity : Activity() {
     private lateinit var aiStatus: TextView
     private lateinit var aiUrl: EditText
     private lateinit var aiModel: EditText
+    private lateinit var proHours: EditText
+    private lateinit var proBox: CheckBox
     private lateinit var ghToken: EditText
     private lateinit var ghRepo: EditText
     private lateinit var ghStatus: TextView
@@ -232,6 +235,35 @@ class MainActivity : Activity() {
         }
         ghStatus.text = if (getSharedPreferences("otto", MODE_PRIVATE).getString("gh_token", "").isNullOrEmpty()) "Не подключена." else "Ключ GitHub сохранён."
 
+        val proTitle = label(14f, "#FFFFFF", true).apply { text = "Бот пишет сам (по желанию)" }
+        val proHelp = label(12f, "#8888A0").apply {
+            text = "Раз в несколько часов, только днём (с 9 до 23), бот сам напишет тебе: предложит песню, расскажет новость или спросит, как дела."
+        }
+        val proPrefs = getSharedPreferences("otto", MODE_PRIVATE)
+        proBox = CheckBox(this).apply {
+            text = "Бот пишет первым"
+            setTextColor(Color.WHITE)
+            isChecked = proPrefs.getBoolean("pro_on", false)
+        }
+        proHours = EditText(this).apply {
+            setHint("Раз в сколько часов (по умолчанию 6)")
+            setHintTextColor(Color.parseColor("#6C6C80"))
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(proPrefs.getInt("pro_hours", 6).toString())
+        }
+        val proStatus = label(13f, "#B8B8C8")
+        val proSave = Button(this).apply {
+            text = "Сохранить"
+            setOnClickListener {
+                val h = (proHours.text.toString().trim().toIntOrNull() ?: 6).coerceIn(1, 48)
+                getSharedPreferences("otto", MODE_PRIVATE).edit()
+                    .putBoolean("pro_on", proBox.isChecked).putInt("pro_hours", h).putLong("pro_next", 0L).apply()
+                proStatus.text = if (proBox.isChecked) "Сохранено: бот будет писать примерно раз в $h ч." else "Сохранено: бот сам не пишет."
+            }
+        }
         val botBg = Button(this).apply {
             text = "Работа в фоне (батарея)"
             setOnClickListener {
@@ -303,6 +335,19 @@ class MainActivity : Activity() {
         ))
         root.addView(space(8))
         root.addView(ghStatus)
+        root.addView(space(24))
+        root.addView(proTitle)
+        root.addView(space(8))
+        root.addView(proHelp)
+        root.addView(proBox)
+        root.addView(proHours, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
+        root.addView(proSave, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52),
+        ))
+        root.addView(space(8))
+        root.addView(proStatus)
         root.addView(space(24))
         root.addView(hint)
 
