@@ -139,6 +139,8 @@ class TelegramBot(
                 "find" to "Найти песню: /find название",
                 "help" to "Список команд",
                 "ping" to "Проверка связи",
+                "memory" to "Что я помню о тебе",
+                "forget" to "Забыть всё",
             )) cmds.put(JSONObject().put("command", c).put("description", d))
             call(tk, "setMyCommands", JSONObject().put("commands", cmds))
         } catch (_: Exception) {
@@ -233,22 +235,178 @@ class TelegramBot(
         return owner
     }
 
-    private val history = ArrayList<Pair<String, String>>() // роль -> текст
+    private val history: ArrayList<Pair<String, String>> = loadHist() // роль -> текст
 
-    /** Обычный разговор: отвечает ИИ (DeepSeek), если сохранён его ключ. */
+    private fun loadHist(): ArrayList<Pair<String, String>> {
+        val r = ArrayList<Pair<String, String>>()
+        try {
+            val a = org.json.JSONArray(prefs.getString("ai_hist", "[]"))
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                r.add(o.getString("r") to o.getString("c"))
+            }
+        } catch (_: Exception) {}
+        return r
+    }
+
+    private fun saveHist() {
+        val a = org.json.JSONArray()
+        history.forEach { a.put(JSONObject().put("r", it.first).put("c", it.second)) }
+        prefs.edit().putString("ai_hist", a.toString()).apply()
+    }
+
+    private fun memList(): List<String> = try {
+        val a = org.json.JSONArray(prefs.getString("ai_mem", "[]"))
+        (0 until a.length()).map { a.getString(it) }
+    } catch (_: Exception) { emptyList() }
+
+    private fun memSave(l: List<String>) {
+        prefs.edit().putString("ai_mem", org.json.JSONArray(l).toString()).apply()
+    }
+
+    private fun memAdd(f: String): String {
+        val fact = f.trim().take(200)
+        if (fact.isEmpty()) return "пусто, нечего запоминать"
+        val l = memList().toMutableList()
+        if (l.any { it.equals(fact, true) }) return "это уже запомнено"
+        l.add(fact)
+        while (l.size > 40) l.removeAt(0)
+        memSave(l)
+        return "запомнено"
+    }
+
+    private fun memForget(a: String): String {
+        val x = a.trim().lowercase()
+        if (x.isEmpty()) return "не указано, что забыть"
+        val l = memList()
+        if (x == "всё" || x == "все" || x == "*") { memSave(emptyList()); return "забыто всё" }
+        val keep = l.filter { !it.lowercase().contains(x) }
+        memSave(keep)
+        return "забыто записей: ${l.size - keep.size}"
+    }
+
+    private val actRe = Regex("(?m)^[ \\t]*(ПОИСК|БИБЛИОТЕКА|ПЕСНЯ|ПОМНИ|ЗАБУДЬ|ДУБЛИКАТЫ)[ \\t]*:[ \\t]*(.*)$")
+
+    private fun lineOf(t: Track): String {
+        val s = t.durationMs / 1000
+        return (if (t.artist.isNotEmpty()) t.artist + " — " else "") + t.title + " (" + (s / 60) + ":" + (s % 60).toString().padStart(2, '0') + ")"
+    }
+
+    private fun words(s: String) = s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+
+    private fun libraryInfo(arg: String): String {
+        val list = tracks()
+        val w = words(arg)
+        if (w.isEmpty()) {
+            val hours = list.sumOf { it.durationMs } / 3600000.0
+            val hoursText = String.format(java.util.Locale.US, "%.1f", hours)
+            val top = list.filter { it.artist.isNotEmpty() && !it.artist.startsWith("<") }
+                .groupingBy { it.artist }.eachCount().entries.sortedByDescending { it.value }.take(10)
+            val longest = list.sortedByDescending { it.durationMs }.take(5)
+            return "Всего песен: ${list.size}, примерно $hoursText ч.\nЧаще всего встречаются исполнители: " +
+                top.joinToString("; ") { it.key + " (" + it.value + ")" } +
+                "\nСамые длинные:\n" + longest.joinToString("\n") { "- " + lineOf(it) }
+        }
+        val hit = list.filter { t ->
+            val hay = (t.title + " " + t.artist + " " + t.album).lowercase()
+            w.all { hay.contains(it) }
+        }
+        if (hit.isEmpty()) return "Ничего не нашлось по «$arg»."
+        return "Нашлось ${hit.size}" + (if (hit.size > 60) ", показаны первые 60" else "") + ":\n" +
+            hit.take(60).joinToString("\n") { "- " + lineOf(it) }
+    }
+
+    private fun dupInfo(): String {
+        val groups = tracks().groupBy { words(it.artist + " " + it.title).joinToString(" ") }
+            .filter { it.key.isNotEmpty() && it.value.size > 1 }.values.toList()
+        if (groups.isEmpty()) return "Дубликатов не найдено."
+        return "Групп повторов: ${groups.size}. Первые:\n" +
+            groups.take(15).joinToString("\n") { g -> "- " + lineOf(g[0]) + " ×" + g.size }
+    }
+
+    private fun sendSong(tk: String, owner: Long, arg: String): String {
+        val w = words(arg)
+        if (w.isEmpty()) return "Не указано, какую песню прислать."
+        val hit = tracks().filter { t ->
+            val hay = (t.title + " " + t.artist).lowercase()
+            w.all { hay.contains(it) }
+        }
+        if (hit.isEmpty()) return "В библиотеке нет песни по «$arg»."
+        val q = arg.lowercase().trim()
+        val best = hit.firstOrNull { it.title.lowercase() == q } ?: hit.first()
+        if (best.size > 49L * 1024 * 1024) return "Файл «${best.title}» больше 50 МБ, Telegram такой не принимает."
+        return try {
+            uploadAudio(tk, owner, best)
+            "Отправлено: " + lineOf(best) + "." +
+                (if (hit.size > 1) " Другие совпадения: " + hit.filter { it.id != best.id }.take(5).joinToString("; ") { it.title } else "")
+        } catch (e: Exception) {
+            "Не получилось отправить: ${e.message}"
+        }
+    }
+
+    private fun uploadAudio(tk: String, owner: Long, t: Track) {
+        val boundary = "----otto" + System.currentTimeMillis()
+        val conn = URL("https://api.telegram.org/bot$tk/sendAudio").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 15000
+            conn.readTimeout = 120000
+            conn.doOutput = true
+            conn.setChunkedStreamingMode(64 * 1024)
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            val ext = when {
+                t.mime.contains("mpeg") -> "mp3"
+                t.mime.contains("flac") -> "flac"
+                t.mime.contains("ogg") -> "ogg"
+                t.mime.contains("wav") -> "wav"
+                else -> "m4a"
+            }
+            val fname = (t.artist + " - " + t.title).replace(Regex("[\\\\/:*?\"<>|]"), "_") + "." + ext
+            conn.outputStream.use { out ->
+                fun field(n: String, v: String) {
+                    out.write(("--$boundary\r\nContent-Disposition: form-data; name=\"$n\"\r\n\r\n$v\r\n").toByteArray())
+                }
+                field("chat_id", owner.toString())
+                field("title", t.title)
+                if (t.artist.isNotEmpty()) field("performer", t.artist)
+                field("duration", (t.durationMs / 1000).toString())
+                out.write(("--$boundary\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"$fname\"\r\nContent-Type: ${t.mime}\r\n\r\n").toByteArray())
+                context.contentResolver.openInputStream(t.uri)?.use { it.copyTo(out) } ?: throw IOException("файл не открылся")
+                out.write("\r\n--$boundary--\r\n".toByteArray())
+            }
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)).bufferedReader().use { it.readText() }
+            val json = JSONObject(text)
+            if (!json.optBoolean("ok")) throw IOException(json.optString("description", "ошибка $code"))
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun runAction(tk: String, owner: Long, name: String, arg: String): String = when (name) {
+        "ПОИСК" -> webSearch(arg)
+        "БИБЛИОТЕКА" -> libraryInfo(arg)
+        "ПЕСНЯ" -> sendSong(tk, owner, arg)
+        "ПОМНИ" -> memAdd(arg)
+        "ЗАБУДЬ" -> memForget(arg)
+        "ДУБЛИКАТЫ" -> dupInfo()
+        else -> "неизвестное действие"
+    }
+
+    /** Обычный разговор: отвечает ИИ, если сохранён его ключ. */
     private fun chat(tk: String, owner: Long, text: String) {
         val key = prefs.getString("ai_key", "").orEmpty()
         if (key.isEmpty()) {
-            send(tk, owner, "Пришли мне песню (или перешли из канала) файлом-аудио. Команды: /help\nЧтобы я умел болтать, в приложении на телефоне можно сохранить ключ DeepSeek.")
+            send(tk, owner, "Пришли мне песню (или перешли из канала) файлом-аудио. Команды: /help\nЧтобы я умел болтать, в приложении на телефоне можно сохранить ключ ИИ.")
             return
         }
         try { call(tk, "sendChatAction", JSONObject().put("chat_id", owner).put("action", "typing")) } catch (_: Exception) {}
         try {
             val list = tracks()
-            val words = text.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 }
-            val hits = if (words.isEmpty()) emptyList() else list.filter { t ->
+            val w = words(text).filter { it.length >= 3 }
+            val hits = if (w.isEmpty()) emptyList() else list.filter { t ->
                 val hay = (t.title + " " + t.artist).lowercase()
-                words.any { hay.contains(it) }
+                w.any { hay.contains(it) }
             }.take(30)
             val ctx = StringBuilder()
             ctx.append("Песен на телефоне: ${list.size}. Принято ботом за сеанс: ${BotState.saved}. ")
@@ -257,36 +415,59 @@ class TelegramBot(
                 ctx.append("Песни из библиотеки, похожие на слова в сообщении:\n")
                 hits.forEach { ctx.append("- ${if (it.artist.isNotEmpty()) it.artist + " — " else ""}${it.title}\n") }
             }
-            val sys = "Ты Otto-тян, дружелюбный бот-помощник личного музыкального приложения Music Otto. " +
-                "Отвечай по-русски, коротко и тепло, без лишнего форматирования. Ты не можешь управлять телефоном или плеером, " +
-                "только болтать, советовать музыку и отвечать по данным ниже. Не выдумывай песни, которых нет в данных библиотеки, " +
-                "если речь о библиотеке пользователя. Команды бота: /status /count /last /find /help /ping. " +
-                "Если для ответа нужны свежие факты из интернета (новости, исполнитель, альбом, год, текст песни), ответь ОДНОЙ строкой ровно в виде «ПОИСК: короткий запрос» и больше ничего — я найду и вернусь с результатами. На обычную болтовню и вопросы о библиотеке так не отвечай.\n" + ctx
+            val own = prefs.getString("ai_model", "").orEmpty().trim()
+            val modelName = if (own.isNotEmpty()) own else "deepseek-flash"
+            val host = try { URL(aiEndpoint()).host } catch (_: Exception) { "неизвестно" }
+            val ver = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName } catch (_: Exception) { "?" }
+            val mem = memList()
 
-            val msgs = org.json.JSONArray().put(JSONObject().put("role", "system").put("content", sys))
-            for ((r, c) in history.takeLast(8)) msgs.put(JSONObject().put("role", r).put("content", c))
+            val sys = StringBuilder()
+            sys.append("Ты Otto-тян, дружелюбный бот-помощник личного музыкального приложения Music Otto. ")
+            sys.append("Отвечай по-русски, коротко и тепло, без лишнего форматирования.\n")
+            sys.append("О себе: ты работаешь на языковой модели «$modelName» (так она указана в настройках приложения) через сервис $host. ")
+            sys.append("Приложение Music Otto версии $ver живёт на телефоне пользователя и раздаёт музыку его Windows-плееру. ")
+            sys.append("Если спросят, какая ты модель, назови «$modelName» и сервис. Не выдавай себя за другую модель (GPT, Claude и т.п.); ")
+            sys.append("если не уверена, что именно стоит за названием на стороне сервиса, так и скажи.\n")
+            sys.append("Ты не можешь управлять плеером на ПК и удалять файлы. Не выдумывай песни, которых нет в данных библиотеки.\n")
+            sys.append("ДЕЙСТВИЯ. Чтобы что-то сделать, ответь строками вида «НАЗВАНИЕ: аргумент» (каждое действие с новой строки, без другого текста, до 3 за раз). Я выполню и вернусь с результатом:\n")
+            sys.append("ПОИСК: запрос — найти свежие факты в интернете (новости, исполнитель, альбом, год, текст песни).\n")
+            sys.append("БИБЛИОТЕКА: слова — найти песни в библиотеке по названию, исполнителю или альбому; без слов (пустой аргумент) вернёт общую сводку: сколько песен, частые исполнители, самые длинные.\n")
+            sys.append("ПЕСНЯ: название и/или исполнитель — прислать пользователю аудиофайл песни в этот чат.\n")
+            sys.append("ДУБЛИКАТЫ: — показать повторяющиеся песни.\n")
+            sys.append("ПОМНИ: короткий факт — сохранить надолго (имя, любимые жанры и исполнители, просьбы). Используй, когда пользователь просит запомнить или явно говорит о своих устойчивых вкусах. Секреты (пароли, ключи) не запоминай.\n")
+            sys.append("ЗАБУДЬ: слова — стереть записи памяти с этими словами («всё» — стереть всё).\n")
+            sys.append("На обычную болтовню и простые вопросы отвечай обычным текстом, без действий. Команды бота: /status /count /last /find /help /ping /memory /forget.\n")
+            if (mem.isNotEmpty()) {
+                sys.append("Что ты помнишь о пользователе:\n")
+                mem.forEach { sys.append("- $it\n") }
+            }
+            sys.append(ctx)
+
+            val msgs = org.json.JSONArray().put(JSONObject().put("role", "system").put("content", sys.toString()))
+            for ((r, c) in history.takeLast(12)) msgs.put(JSONObject().put("role", r).put("content", c))
             msgs.put(JSONObject().put("role", "user").put("content", text))
 
-            val own = prefs.getString("ai_model", "").orEmpty().trim()
             val models = if (own.isNotEmpty()) listOf(own) else listOf("deepseek-flash", "deepseek-chat")
             var answer = askAi(key, models, msgs)
             var rounds = 0
-            val askRe = Regex("(?m)^\\s*ПОИСК:\\s*(.+)$")
-            while (rounds < 2) {
-                val q = askRe.find(answer)?.groupValues?.get(1)?.trim() ?: break
+            while (rounds < 3) {
+                val acts = actRe.findAll(answer).map { it.groupValues[1] to it.groupValues[2].trim() }.toList().take(3)
+                if (acts.isEmpty()) break
                 rounds++
                 try { call(tk, "sendChatAction", JSONObject().put("chat_id", owner).put("action", "typing")) } catch (_: Exception) {}
-                val res = webSearch(q)
+                val res = StringBuilder()
+                for ((name, arg) in acts) res.append("[$name: $arg]\n").append(runAction(tk, owner, name, arg)).append("\n\n")
                 msgs.put(JSONObject().put("role", "assistant").put("content", answer))
                 msgs.put(JSONObject().put("role", "user").put("content",
-                    "Результаты поиска в интернете по запросу «$q»:\n$res\n\nОтветь пользователю по-русски по этим результатам. Если их мало, скажи честно. Не пиши слово ПОИСК."))
+                    "Результаты действий:\n$res\nТеперь ответь пользователю по-русски, коротко и тепло. Если нужно ещё действие, можешь его выполнить. Не упоминай служебные слова вроде ПОИСК."))
                 answer = askAi(key, models, msgs)
             }
-            answer = answer.replace(askRe, "").trim()
-            if (answer.isEmpty()) answer = "Не смогла ничего найти. Попробуй спросить иначе."
+            answer = answer.replace(actRe, "").trim()
+            if (answer.isEmpty()) answer = "Готово."
             history.add("user" to text)
             history.add("assistant" to answer)
-            while (history.size > 16) history.removeAt(0)
+            while (history.size > 24) history.removeAt(0)
+            saveHist()
             send(tk, owner, answer.take(3500))
         } catch (e: AiException) {
             send(tk, owner, e.message ?: "ИИ не ответил.")
@@ -400,9 +581,17 @@ class TelegramBot(
                 tk, owner,
                 "Пересылай мне песни, я сохраню их на телефон.\n\n" +
                     "/status: что делаю сейчас\n/count: сколько песен на телефоне\n" +
-                    "/last: последние принятые\n/find название: найти песню\n/ping: проверка связи",
+                    "/last: последние принятые\n/find название: найти песню\n/ping: проверка связи\n/memory: что я о тебе помню\n/forget: забыть всё, что помню",
             )
             "/ping" -> send(tk, owner, "На связи ✓")
+            "/memory" -> {
+                val m = memList()
+                send(tk, owner, if (m.isEmpty()) "Пока я ничего о тебе не запомнила. Скажи «запомни, что …»." else "Я помню:\n" + m.joinToString("\n") { "• $it" })
+            }
+            "/forget" -> {
+                memSave(emptyList()); history.clear(); saveHist()
+                send(tk, owner, "Всё забыла: и память, и разговор.")
+            }
             "/count" -> send(tk, owner, "Песен на телефоне: ${list.size}")
             "/last" -> {
                 val r = BotState.recent.toList().takeLast(10).reversed()
