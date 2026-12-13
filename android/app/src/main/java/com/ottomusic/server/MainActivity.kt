@@ -15,7 +15,10 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
+import android.text.InputType
 import android.widget.Button
+import android.widget.EditText
+import android.widget.ScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -27,6 +30,8 @@ class MainActivity : Activity() {
     private lateinit var code: TextView
     private lateinit var count: TextView
     private lateinit var button: Button
+    private lateinit var botStatus: TextView
+    private lateinit var botToken: EditText
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -97,10 +102,55 @@ class MainActivity : Activity() {
         root.addView(button, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(56),
         ))
+        val botTitle = label(16f, "#FFFFFF", true).apply { text = "Telegram-бот Otto-тян" }
+        val botHelp = label(12f, "#8888A0").apply {
+            text = "Создай бота у @BotFather (/newbot), вставь сюда его ключ и нажми «Подключить». " +
+                "Потом открой бота, нажми «Начать» и пересылай ему песни. Они сохранятся в Музыку на телефоне. " +
+                "Если Telegram у тебя работает через VPN, VPN должен быть включён на весь телефон."
+        }
+        botToken = EditText(this).apply {
+            hint = "Ключ бота"
+            setHintTextColor(Color.parseColor("#6C6C80"))
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val botConnect = Button(this).apply {
+            text = "Подключить бота"
+            setOnClickListener { onBotConnect() }
+        }
+        val botOff = Button(this).apply {
+            text = "Отключить бота"
+            setOnClickListener { onBotDisconnect() }
+        }
+        botStatus = label(13f, "#B8B8C8")
+
+        root.addView(space(32))
+        root.addView(botTitle)
+        root.addView(space(8))
+        root.addView(botHelp)
+        root.addView(space(8))
+        root.addView(botToken, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
+        root.addView(botConnect, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52),
+        ))
+        root.addView(botOff, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52),
+        ))
+        root.addView(space(8))
+        root.addView(botStatus)
         root.addView(space(24))
         root.addView(hint)
 
-        setContentView(root)
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.parseColor("#121218"))
+            addView(root)
+        }
+        setContentView(scroll)
     }
 
     override fun onResume() {
@@ -120,6 +170,16 @@ class MainActivity : Activity() {
         count.text = if (running) "Песен доступно: ${ServerState.trackCount}" else ""
         button.text = if (running) "Остановить" else "Запустить"
 
+        botStatus.text = when {
+            BotState.message.isNotEmpty() -> {
+                val who = if (BotState.username.isNotEmpty()) "@${BotState.username}: " else ""
+                val pair = if (BotState.running && !BotState.paired && BotState.message == "Жду песни…") "\nОткрой бота в Telegram и нажми «Начать»." else ""
+                "$who${BotState.message}$pair" + if (BotState.saved > 0) "\nСохранено за сеанс: ${BotState.saved}" else ""
+            }
+            !getSharedPreferences("otto", MODE_PRIVATE).getString("tg_token", "").isNullOrEmpty() -> "Бот подключён, запусти сервер кнопкой выше."
+            else -> ""
+        }
+
         val err = ServerState.error
         status.text = when {
             err != null -> "Ошибка: $err"
@@ -130,6 +190,40 @@ class MainActivity : Activity() {
             !running -> ""
             ips.isEmpty() -> "Нет локальной сети. Подключись к Wi‑Fi или включи раздачу"
             else -> ips.joinToString("\n") { "$it:${ServerState.PORT}" }
+        }
+    }
+
+    private fun onBotConnect() {
+        val tk = TelegramBot.extractToken(botToken.text.toString())
+        if (tk == null) {
+            BotState.message = "Это не похоже на ключ. Он выглядит как 123456789:AAH… (его дал @BotFather)."
+            return
+        }
+        val prefs = getSharedPreferences("otto", MODE_PRIVATE)
+        if (prefs.getString("tg_token", "") != tk) {
+            prefs.edit().putString("tg_token", tk).putLong("tg_owner", 0L).putLong("tg_offset", 0L).apply()
+            BotState.paired = false
+            BotState.username = ""
+            BotState.saved = 0
+        }
+        botToken.setText("")
+        BotState.message = "Подключаюсь…"
+        if (ServerState.running) {
+            startService(Intent(this, MusicServerService::class.java).setAction(MusicServerService.ACTION_BOT))
+        } else {
+            onButton()
+        }
+    }
+
+    private fun onBotDisconnect() {
+        getSharedPreferences("otto", MODE_PRIVATE).edit()
+            .putString("tg_token", "").putLong("tg_owner", 0L).putLong("tg_offset", 0L).apply()
+        BotState.running = false
+        BotState.message = ""
+        BotState.username = ""
+        BotState.paired = false
+        if (ServerState.running) {
+            startService(Intent(this, MusicServerService::class.java).setAction(MusicServerService.ACTION_BOT))
         }
     }
 

@@ -92,12 +92,14 @@ class MusicServerService : Service() {
     companion object {
         const val ACTION_START = "com.ottomusic.server.START"
         const val ACTION_STOP = "com.ottomusic.server.STOP"
+        const val ACTION_BOT = "com.ottomusic.server.BOT"
         private const val CHANNEL_ID = "otto_server"
         private const val NOTIFICATION_ID = 1
     }
 
     private var server: MusicServer? = null
     private var repo: TrackRepository? = null
+    private var bot: TelegramBot? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var nsd: NsdManager? = null
@@ -122,6 +124,7 @@ class MusicServerService : Service() {
         }
         startInForeground()
         startServer()
+        if (intent?.action == ACTION_BOT) bot?.restart()
         return START_STICKY
     }
 
@@ -171,6 +174,15 @@ class MusicServerService : Service() {
 
             registerNsd()
             watchNetwork()
+            val b = TelegramBot(this) {
+                try {
+                    r.refresh()
+                    ServerState.trackCount = r.tracks().size
+                } catch (_: Exception) {
+                }
+            }
+            bot = b
+            if (b.token().isNotEmpty()) b.restart()
             ServerState.error = null
             ServerState.running = true
         } catch (e: Exception) {
@@ -238,6 +250,8 @@ class MusicServerService : Service() {
     }
 
     private fun stopServer() {
+        try { bot?.stop() } catch (_: Exception) {}
+        bot = null
         unwatchNetwork()
         unregisterNsd()
         try { server?.stop() } catch (_: Exception) {}
