@@ -290,8 +290,11 @@ class TelegramBot(
         return if (u.endsWith("/chat/completions")) u else "$u/chat/completions"
     }
 
+    private fun brief(t: String): String = t.replace(Regex("\\s+"), " ").take(160)
+
     private fun askAi(key: String, models: List<String>, msgs: org.json.JSONArray): String {
         var last: String? = null
+        val host = try { URL(aiEndpoint()).host } catch (_: Exception) { "ИИ" }
         for (model in models) {
             val conn = URL(aiEndpoint()).openConnection() as HttpURLConnection
             try {
@@ -311,11 +314,11 @@ class TelegramBot(
                         if (out.isNotEmpty()) return out
                         last = "ИИ вернул пустой ответ."
                     }
-                    code == 401 -> throw AiException("Ключ DeepSeek не подошёл. Проверь его в приложении на телефоне.")
-                    code == 402 -> throw AiException("На счёте DeepSeek закончились деньги. Пополни баланс.")
-                    code == 429 -> throw AiException("DeepSeek просит подождать (слишком много запросов). Попробуй через минуту.")
-                    code == 400 || code == 404 -> last = "ИИ не принял запрос (модель «$model»)."
-                    else -> last = "ИИ ответил ошибкой $code."
+                    code == 401 || code == 403 -> throw AiException("Сервис $host не принял ключ (ошибка $code). Ответ: ${brief(text)}\nПроверь, что ключ и адрес сервиса от одного и того же места.")
+                    code == 402 -> throw AiException("Сервис $host пишет, что на счёте нет денег (402). Ответ: ${brief(text)}")
+                    code == 429 -> throw AiException("Сервис $host просит подождать (429). Попробуй через минуту.")
+                    code == 400 || code == 404 -> last = "Сервис $host не принял запрос (ошибка $code, модель «$model»). Ответ: ${brief(text)}"
+                    else -> last = "Сервис $host ответил ошибкой $code. Ответ: ${brief(text)}"
                 }
             } finally {
                 conn.disconnect()
