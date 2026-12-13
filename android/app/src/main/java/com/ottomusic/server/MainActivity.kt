@@ -34,6 +34,8 @@ class MainActivity : Activity() {
     private lateinit var botToken: EditText
     private lateinit var aiKey: EditText
     private lateinit var aiStatus: TextView
+    private lateinit var aiUrl: EditText
+    private lateinit var aiModel: EditText
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -129,23 +131,42 @@ class MainActivity : Activity() {
         botStatus = label(13f, "#B8B8C8")
         val aiTitle = label(14f, "#FFFFFF", true).apply { text = "Разговор с ботом (по желанию)" }
         val aiHelp = label(12f, "#8888A0").apply {
-            text = "Ключ DeepSeek (platform.deepseek.com) позволит боту отвечать на обычные сообщения. Ответы платные, но копеечные."
+            text = "Ключ ИИ позволит боту отвечать на обычные сообщения. По умолчанию это DeepSeek. Если у тебя ключ другого сервиса, укажи его адрес и название модели ниже (поля можно оставить пустыми)."
         }
         aiKey = EditText(this).apply {
-            setHint("Ключ DeepSeek")
+            setHint("Ключ ИИ")
             setHintTextColor(Color.parseColor("#6C6C80"))
             setTextColor(Color.WHITE)
             textSize = 14f
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
+        aiUrl = EditText(this).apply {
+            setHint("Адрес сервиса (необязательно)")
+            setHintTextColor(Color.parseColor("#6C6C80"))
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setText(getSharedPreferences("otto", MODE_PRIVATE).getString("ai_url", ""))
+        }
+        aiModel = EditText(this).apply {
+            setHint("Модель (необязательно)")
+            setHintTextColor(Color.parseColor("#6C6C80"))
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setSingleLine(true)
+            setText(getSharedPreferences("otto", MODE_PRIVATE).getString("ai_model", ""))
+        }
         aiStatus = label(13f, "#B8B8C8")
         val aiSave = Button(this).apply {
             text = "Сохранить ключ ИИ"
             setOnClickListener {
-                val k = Regex("sk-[A-Za-z0-9_-]{16,}").find(aiKey.text.toString())?.value
+                val k = Regex("[A-Za-z0-9._-]{16,}").find(aiKey.text.toString().trim())?.value
+                val p0 = getSharedPreferences("otto", MODE_PRIVATE)
+                p0.edit().putString("ai_url", aiUrl.text.toString().trim()).putString("ai_model", aiModel.text.toString().trim()).apply()
                 if (k == null) {
-                    aiStatus.text = "Не похоже на ключ. Он начинается с sk-"
+                    aiStatus.text = "Не похоже на ключ. Вставь его целиком."
                 } else {
                     getSharedPreferences("otto", MODE_PRIVATE).edit().putString("ai_key", k).apply()
                     aiKey.setText("")
@@ -196,6 +217,12 @@ class MainActivity : Activity() {
         root.addView(aiHelp)
         root.addView(space(8))
         root.addView(aiKey, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
+        root.addView(aiUrl, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
+        root.addView(aiModel, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
         ))
         root.addView(aiSave, LinearLayout.LayoutParams(

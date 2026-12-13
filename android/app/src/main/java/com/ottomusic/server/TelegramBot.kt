@@ -266,8 +266,9 @@ class TelegramBot(
             for ((r, c) in history.takeLast(8)) msgs.put(JSONObject().put("role", r).put("content", c))
             msgs.put(JSONObject().put("role", "user").put("content", text))
 
-            val model = prefs.getString("ai_model", "").orEmpty().ifBlank { "deepseek-flash" }
-            val answer = askAi(key, listOf(model, "deepseek-chat").distinct(), msgs)
+            val own = prefs.getString("ai_model", "").orEmpty().trim()
+            val models = if (own.isNotEmpty()) listOf(own) else listOf("deepseek-flash", "deepseek-chat")
+            val answer = askAi(key, models, msgs)
             history.add("user" to text)
             history.add("assistant" to answer)
             while (history.size > 16) history.removeAt(0)
@@ -281,10 +282,18 @@ class TelegramBot(
 
     private class AiException(msg: String) : Exception(msg)
 
+    /** Адрес из настроек: можно указать любой OpenAI-совместимый сервис. */
+    private fun aiEndpoint(): String {
+        var u = prefs.getString("ai_url", "").orEmpty().trim().trimEnd('/')
+        if (u.isEmpty()) u = "https://api.deepseek.com"
+        if (!u.startsWith("http")) u = "https://$u"
+        return if (u.endsWith("/chat/completions")) u else "$u/chat/completions"
+    }
+
     private fun askAi(key: String, models: List<String>, msgs: org.json.JSONArray): String {
         var last: String? = null
         for (model in models) {
-            val conn = URL("https://api.deepseek.com/chat/completions").openConnection() as HttpURLConnection
+            val conn = URL(aiEndpoint()).openConnection() as HttpURLConnection
             try {
                 conn.requestMethod = "POST"
                 conn.connectTimeout = 15000
