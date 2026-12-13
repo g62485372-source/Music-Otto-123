@@ -32,6 +32,8 @@ class MainActivity : Activity() {
     private lateinit var button: Button
     private lateinit var botStatus: TextView
     private lateinit var botToken: EditText
+    private lateinit var aiKey: EditText
+    private lateinit var aiStatus: TextView
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -125,6 +127,39 @@ class MainActivity : Activity() {
             setOnClickListener { onBotDisconnect() }
         }
         botStatus = label(13f, "#B8B8C8")
+        val aiTitle = label(14f, "#FFFFFF", true).apply { text = "Разговор с ботом (по желанию)" }
+        val aiHelp = label(12f, "#8888A0").apply {
+            text = "Ключ DeepSeek (platform.deepseek.com) позволит боту отвечать на обычные сообщения. Ответы платные, но копеечные."
+        }
+        aiKey = EditText(this).apply {
+            setHint("Ключ DeepSeek")
+            setHintTextColor(Color.parseColor("#6C6C80"))
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        aiStatus = label(13f, "#B8B8C8")
+        val aiSave = Button(this).apply {
+            text = "Сохранить ключ ИИ"
+            setOnClickListener {
+                val k = Regex("sk-[A-Za-z0-9_-]{16,}").find(aiKey.text.toString())?.value
+                if (k == null) {
+                    aiStatus.text = "Не похоже на ключ. Он начинается с sk-"
+                } else {
+                    getSharedPreferences("otto", MODE_PRIVATE).edit().putString("ai_key", k).apply()
+                    aiKey.setText("")
+                    aiStatus.text = "Ключ ИИ сохранён. Напиши боту любое сообщение."
+                }
+            }
+        }
+        val aiOff = Button(this).apply {
+            text = "Убрать ключ ИИ"
+            setOnClickListener {
+                getSharedPreferences("otto", MODE_PRIVATE).edit().remove("ai_key").apply()
+                aiStatus.text = "Ключ ИИ удалён."
+            }
+        }
         val botBg = Button(this).apply {
             text = "Работа в фоне (батарея)"
             setOnClickListener {
@@ -155,6 +190,22 @@ class MainActivity : Activity() {
         ))
         root.addView(space(8))
         root.addView(botStatus)
+        root.addView(space(24))
+        root.addView(aiTitle)
+        root.addView(space(8))
+        root.addView(aiHelp)
+        root.addView(space(8))
+        root.addView(aiKey, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
+        root.addView(aiSave, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52),
+        ))
+        root.addView(aiOff, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52),
+        ))
+        root.addView(space(8))
+        root.addView(aiStatus)
         root.addView(space(24))
         root.addView(hint)
 

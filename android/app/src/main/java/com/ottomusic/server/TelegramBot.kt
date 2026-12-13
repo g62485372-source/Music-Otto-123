@@ -233,9 +233,91 @@ class TelegramBot(
         return owner
     }
 
+    private val history = ArrayList<Pair<String, String>>() // роль -> текст
+
+    /** Обычный разговор: отвечает ИИ (DeepSeek), если сохранён его ключ. */
+    private fun chat(tk: String, owner: Long, text: String) {
+        val key = prefs.getString("ai_key", "").orEmpty()
+        if (key.isEmpty()) {
+            send(tk, owner, "Пришли мне песню (или перешли из канала) файлом-аудио. Команды: /help\nЧтобы я умел болтать, в приложении на телефоне можно сохранить ключ DeepSeek.")
+            return
+        }
+        try { call(tk, "sendChatAction", JSONObject().put("chat_id", owner).put("action", "typing")) } catch (_: Exception) {}
+        try {
+            val list = tracks()
+            val words = text.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 }
+            val hits = if (words.isEmpty()) emptyList() else list.filter { t ->
+                val hay = (t.title + " " + t.artist).lowercase()
+                words.any { hay.contains(it) }
+            }.take(30)
+            val ctx = StringBuilder()
+            ctx.append("Песен на телефоне: ${list.size}. Принято ботом за сеанс: ${BotState.saved}. ")
+            ctx.append("Сервер для ПК: ${if (ServerState.running) "работает" else "остановлен"}. ")
+            if (hits.isNotEmpty()) {
+                ctx.append("Песни из библиотеки, похожие на слова в сообщении:\n")
+                hits.forEach { ctx.append("- ${if (it.artist.isNotEmpty()) it.artist + " — " else ""}${it.title}\n") }
+            }
+            val sys = "Ты Otto-тян, дружелюбный бот-помощник личного музыкального приложения Music Otto. " +
+                "Отвечай по-русски, коротко и тепло, без лишнего форматирования. Ты не можешь управлять телефоном или плеером, " +
+                "только болтать, советовать музыку и отвечать по данным ниже. Не выдумывай песни, которых нет в данных библиотеки, " +
+                "если речь о библиотеке пользователя. Команды бота: /status /count /last /find /help /ping.\n" + ctx
+
+            val msgs = org.json.JSONArray().put(JSONObject().put("role", "system").put("content", sys))
+            for ((r, c) in history.takeLast(8)) msgs.put(JSONObject().put("role", r).put("content", c))
+            msgs.put(JSONObject().put("role", "user").put("content", text))
+
+            val model = prefs.getString("ai_model", "").orEmpty().ifBlank { "deepseek-flash" }
+            val answer = askAi(key, listOf(model, "deepseek-chat").distinct(), msgs)
+            history.add("user" to text)
+            history.add("assistant" to answer)
+            while (history.size > 16) history.removeAt(0)
+            send(tk, owner, answer.take(3500))
+        } catch (e: AiException) {
+            send(tk, owner, e.message ?: "ИИ не ответил.")
+        } catch (e: Exception) {
+            send(tk, owner, "ИИ сейчас недоступен (нет связи или сервис занят). Попробуй позже.")
+        }
+    }
+
+    private class AiException(msg: String) : Exception(msg)
+
+    private fun askAi(key: String, models: List<String>, msgs: org.json.JSONArray): String {
+        var last: String? = null
+        for (model in models) {
+            val conn = URL("https://api.deepseek.com/chat/completions").openConnection() as HttpURLConnection
+            try {
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 15000
+                conn.readTimeout = 60000
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.setRequestProperty("Authorization", "Bearer $key")
+                val body = JSONObject().put("model", model).put("messages", msgs).put("max_tokens", 600).put("stream", false)
+                conn.outputStream.use { it.write(body.toString().toByteArray()) }
+                val code = conn.responseCode
+                val text = (if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)).bufferedReader().use { it.readText() }
+                when {
+                    code in 200..299 -> {
+                        val out = JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").trim()
+                        if (out.isNotEmpty()) return out
+                        last = "ИИ вернул пустой ответ."
+                    }
+                    code == 401 -> throw AiException("Ключ DeepSeek не подошёл. Проверь его в приложении на телефоне.")
+                    code == 402 -> throw AiException("На счёте DeepSeek закончились деньги. Пополни баланс.")
+                    code == 429 -> throw AiException("DeepSeek просит подождать (слишком много запросов). Попробуй через минуту.")
+                    code == 400 || code == 404 -> last = "ИИ не принял запрос (модель «$model»)."
+                    else -> last = "ИИ ответил ошибкой $code."
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+        throw AiException(last ?: "ИИ не ответил.")
+    }
+
     private fun command(tk: String, owner: Long, text: String) {
         if (!text.startsWith("/")) {
-            send(tk, owner, "Пришли мне песню (или перешли из канала) файлом-аудио. Команды: /help")
+            chat(tk, owner, text)
             return
         }
         val head = text.substringBefore(' ').substringBefore('@').lowercase()
@@ -278,6 +360,7 @@ class TelegramBot(
                         (if (ips.isNotEmpty()) "Адрес: " + ips.joinToString(", ") { "$it:${ServerState.PORT}" } + "\n" else "") +
                         "Песен на телефоне: ${list.size}\n" +
                         "Принято за сеанс: ${BotState.saved}\n" +
+                        "Разговор с ИИ: " + (if (prefs.getString("ai_key", "").isNullOrEmpty()) "не подключён" else "подключён") + "\n" +
                         "Я сейчас: ${BotState.message.ifEmpty { "жду песни…" }}" +
                         "\nПоследний опрос Telegram: ${if (BotState.lastOk > 0) ((System.currentTimeMillis() - BotState.lastOk) / 1000).toString() + " с назад" else "ещё не было"}" +
                         "\nБез ограничений батареи: " + (if (context.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)) "да" else "НЕТ (из-за этого бот может засыпать)") +
