@@ -105,7 +105,7 @@ class GitHubWork(private val token: String, repoName: String) {
     }
 
     /** Ждёт окончания запуска с таким номером задания (он же название запуска). */
-    fun waitRun(job: String): RunResult {
+    fun waitRun(job: String, onProgress: (Int) -> Unit = {}): RunResult {
         val started = System.currentTimeMillis()
         var runId = 0L
         while (System.currentTimeMillis() - started < 20 * 60 * 1000L) {
@@ -126,6 +126,23 @@ class GitHubWork(private val token: String, repoName: String) {
                 if (r.code == 200) {
                     val o = JSONObject(r.body)
                     if (o.optString("status") == "completed") return RunResult(o.optString("conclusion"), o.optString("html_url"))
+                    // Доля готовности: сколько шагов заданий уже выполнено.
+                    try {
+                        val jr = req("GET", "/actions/runs/$runId/jobs")
+                        if (jr.code == 200) {
+                            val jobs = JSONObject(jr.body).getJSONArray("jobs")
+                            var total = 0
+                            var done = 0
+                            for (i in 0 until jobs.length()) {
+                                val steps = jobs.getJSONObject(i).optJSONArray("steps") ?: continue
+                                for (k in 0 until steps.length()) {
+                                    total++
+                                    if (steps.getJSONObject(k).optString("status") == "completed") done++
+                                }
+                            }
+                            if (total > 0) onProgress(done * 100 / total)
+                        }
+                    } catch (_: Exception) {}
                 }
             }
             Thread.sleep(8000)

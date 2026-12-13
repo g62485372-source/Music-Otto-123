@@ -525,10 +525,13 @@ class TelegramBot(
 
     /** Ждёт задание в фоне; готовый файл или результат присылает сам, ошибки сборки отдаёт ИИ на исправление. */
     private fun watch(tk: String, owner: Long, kind: String, job: String, project: String, title: String) {
+        val prog = Progress(tk, owner)
         Thread {
             try {
                 val g = gh() ?: return@Thread
-                val run = g.waitRun(job)
+                prog.set(50, if (kind == "apk") "Собираю игру…" else "Выполняю код…")
+                val run = g.waitRun(job) { p -> prog.set(50 + p * 45 / 100, if (kind == "apk") "Собираю игру…" else "Выполняю код…") }
+                prog.set(97, "Забираю результат…")
                 val assets = g.assets(job)
                 if (kind == "apk") {
                     val apk = assets.firstOrNull { it.name.endsWith(".apk") }
@@ -538,6 +541,7 @@ class TelegramBot(
                             return@Thread
                         }
                         uploadBytes(tk, owner, "$project.apk", "application/vnd.android.package-archive", g.download(apk.id), "«$title» готова ✓ Установи файл и открой.")
+                        prog.finish("Готово ✓")
                         fixTries.remove(project)
                         chatLock.lock()
                         try {
@@ -549,6 +553,7 @@ class TelegramBot(
                         val err = assets.firstOrNull { it.name.endsWith("error.txt") }
                             ?.let { String(g.download(it.id), Charsets.UTF_8) }
                             ?: "Сборка закончилась с результатом «${run.conclusion}». Лог: ${run.url}"
+                        prog.remove()
                         val n = (fixTries[project] ?: 0) + 1
                         fixTries[project] = n
                         if (n <= 2) {
@@ -567,15 +572,57 @@ class TelegramBot(
                     if (zip != null && zip.size <= 49L * 1024 * 1024) {
                         uploadBytes(tk, owner, "result.zip", "application/zip", g.download(zip.id), "Файлы после запуска кода")
                     }
+                    prog.finish("Готово ✓")
                     chat(tk, owner, "[Служебное сообщение от системы, не от пользователя] Результат запуска твоего кода (задание $job):\n${out.take(3500)}\nОтветь пользователю по результату, коротко и по делу. Если код сломался, можешь исправить и запустить снова.", true)
                 }
             } catch (e: Exception) {
+                prog.remove()
                 send(tk, owner, "Не получилось дождаться результата: ${e.message}")
             }
         }.start()
     }
 
     /** Обычный разговор: отвечает ИИ, если сохранён его ключ. */
+    /** Одно сообщение «Работаю… 30%», которое бот сам обновляет по ходу дела. */
+    private inner class Progress(val tk: String, val owner: Long) {
+        private var id = 0L
+        private var last = ""
+        private var closed = false
+
+        @Synchronized
+        fun set(pct: Int, text: String = "Работаю…") {
+            if (closed) return
+            val p = pct.coerceIn(0, 100)
+            val bar = "▓".repeat(p / 10) + "░".repeat(10 - p / 10)
+            val t = "$text $p%\n$bar"
+            if (t == last) return
+            try {
+                if (id == 0L) {
+                    val r = call(tk, "sendMessage", JSONObject().put("chat_id", owner).put("text", t)) as? JSONObject
+                    id = r?.optLong("message_id") ?: 0L
+                } else {
+                    call(tk, "editMessageText", JSONObject().put("chat_id", owner).put("message_id", id).put("text", t))
+                }
+                last = t
+            } catch (_: Exception) {}
+        }
+
+        @Synchronized
+        fun remove() {
+            closed = true
+            if (id != 0L) {
+                try { call(tk, "deleteMessage", JSONObject().put("chat_id", owner).put("message_id", id)) } catch (_: Exception) {}
+                id = 0L
+            }
+        }
+
+        @Synchronized
+        fun finish(text: String) {
+            set(100, text)
+            closed = true
+        }
+    }
+
     private fun chat(tk: String, owner: Long, text: String, synthetic: Boolean = false) {
         if (!synthetic) fixTries.clear()
         chatLock.lock()
@@ -589,6 +636,13 @@ class TelegramBot(
             return
         }
         try { call(tk, "sendChatAction", JSONObject().put("chat_id", owner).put("action", "typing")) } catch (_: Exception) {}
+        val prog = Progress(tk, owner)
+        val timer = Thread {
+            try { Thread.sleep(8000) } catch (_: InterruptedException) { return@Thread }
+            prog.set(10)
+        }
+        timer.isDaemon = true
+        timer.start()
         try {
             val list = tracks()
             val w = words(text).filter { it.length >= 3 }
@@ -661,6 +715,7 @@ class TelegramBot(
                 rounds++
                 try { call(tk, "sendChatAction", JSONObject().put("chat_id", owner).put("action", "typing")) } catch (_: Exception) {}
                 val res = StringBuilder()
+                if (acts.any { it.first == "СОБЕРИ" || it.first == "ЗАПУСТИ" }) prog.set(45, "Отправляю в мастерскую…")
                 for ((name, arg) in acts) res.append("[$name: $arg]\n").append(runAction(tk, owner, name, arg, files)).append("\n\n")
                 msgs.put(JSONObject().put("role", "assistant").put("content", answer))
                 msgs.put(JSONObject().put("role", "user").put("content",
@@ -679,6 +734,9 @@ class TelegramBot(
             send(tk, owner, e.message ?: "ИИ не ответил.")
         } catch (e: Exception) {
             send(tk, owner, "ИИ сейчас недоступен (нет связи или сервис занят). Попробуй позже.")
+        } finally {
+            timer.interrupt()
+            prog.remove()
         }
     }
 
