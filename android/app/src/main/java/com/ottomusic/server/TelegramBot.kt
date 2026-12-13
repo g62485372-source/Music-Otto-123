@@ -260,7 +260,8 @@ class TelegramBot(
             val sys = "Ты Otto-тян, дружелюбный бот-помощник личного музыкального приложения Music Otto. " +
                 "Отвечай по-русски, коротко и тепло, без лишнего форматирования. Ты не можешь управлять телефоном или плеером, " +
                 "только болтать, советовать музыку и отвечать по данным ниже. Не выдумывай песни, которых нет в данных библиотеки, " +
-                "если речь о библиотеке пользователя. Команды бота: /status /count /last /find /help /ping.\n" + ctx
+                "если речь о библиотеке пользователя. Команды бота: /status /count /last /find /help /ping. " +
+                "Если для ответа нужны свежие факты из интернета (новости, исполнитель, альбом, год, текст песни), ответь ОДНОЙ строкой ровно в виде «ПОИСК: короткий запрос» и больше ничего — я найду и вернусь с результатами. На обычную болтовню и вопросы о библиотеке так не отвечай.\n" + ctx
 
             val msgs = org.json.JSONArray().put(JSONObject().put("role", "system").put("content", sys))
             for ((r, c) in history.takeLast(8)) msgs.put(JSONObject().put("role", r).put("content", c))
@@ -268,7 +269,21 @@ class TelegramBot(
 
             val own = prefs.getString("ai_model", "").orEmpty().trim()
             val models = if (own.isNotEmpty()) listOf(own) else listOf("deepseek-flash", "deepseek-chat")
-            val answer = askAi(key, models, msgs)
+            var answer = askAi(key, models, msgs)
+            var rounds = 0
+            val askRe = Regex("(?m)^\\s*ПОИСК:\\s*(.+)$")
+            while (rounds < 2) {
+                val q = askRe.find(answer)?.groupValues?.get(1)?.trim() ?: break
+                rounds++
+                try { call(tk, "sendChatAction", JSONObject().put("chat_id", owner).put("action", "typing")) } catch (_: Exception) {}
+                val res = webSearch(q)
+                msgs.put(JSONObject().put("role", "assistant").put("content", answer))
+                msgs.put(JSONObject().put("role", "user").put("content",
+                    "Результаты поиска в интернете по запросу «$q»:\n$res\n\nОтветь пользователю по-русски по этим результатам. Если их мало, скажи честно. Не пиши слово ПОИСК."))
+                answer = askAi(key, models, msgs)
+            }
+            answer = answer.replace(askRe, "").trim()
+            if (answer.isEmpty()) answer = "Не смогла ничего найти. Попробуй спросить иначе."
             history.add("user" to text)
             history.add("assistant" to answer)
             while (history.size > 16) history.removeAt(0)
@@ -288,6 +303,51 @@ class TelegramBot(
         if (u.isEmpty()) u = "https://api.deepseek.com"
         if (!u.startsWith("http")) u = "https://$u"
         return if (u.endsWith("/chat/completions")) u else "$u/chat/completions"
+    }
+
+    private fun clean(s: String): String = s.replace(Regex("<[^>]*>"), "")
+        .replace("&amp;", "&").replace("&quot;", "\"").replace("&#x27;", "'").replace("&#39;", "'")
+        .replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ")
+        .replace(Regex("\\s+"), " ").trim()
+
+    private fun httpGet(url: String): String {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 12000
+            conn.readTimeout = 20000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) MusicOtto")
+            if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** Поиск в интернете без ключей: сначала DuckDuckGo, запасной вариант — Википедия. */
+    private fun webSearch(q: String): String {
+        val enc = java.net.URLEncoder.encode(q, "UTF-8")
+        val out = StringBuilder()
+        try {
+            val html = httpGet("https://html.duckduckgo.com/html/?q=$enc")
+            val titles = Regex("class=\"result__a\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL).findAll(html).map { clean(it.groupValues[1]) }.toList()
+            val snips = Regex("class=\"result__snippet\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL).findAll(html).map { clean(it.groupValues[1]) }.toList()
+            for (i in 0 until minOf(5, titles.size)) {
+                out.append("- ").append(titles[i])
+                if (i < snips.size) out.append(": ").append(snips[i])
+                out.append("\n")
+            }
+        } catch (_: Exception) {}
+        if (out.isEmpty()) {
+            try {
+                val j = JSONObject(httpGet("https://ru.wikipedia.org/w/api.php?action=query&list=search&srsearch=$enc&format=json&srlimit=4"))
+                val arr = j.getJSONObject("query").getJSONArray("search")
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    out.append("- ").append(o.optString("title")).append(": ").append(clean(o.optString("snippet"))).append("\n")
+                }
+            } catch (_: Exception) {}
+        }
+        return if (out.isEmpty()) "(поиск ничего не вернул или нет связи)" else out.toString().take(3000)
     }
 
     private fun brief(t: String): String = t.replace(Regex("\\s+"), " ").take(160)
