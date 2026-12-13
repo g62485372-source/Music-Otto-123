@@ -106,6 +106,12 @@ class MusicServerService : Service() {
     private var nsdListener: NsdManager.RegistrationListener? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val botWatch = object : Runnable {
+        override fun run() {
+            bot?.poke()
+            if (server != null) mainHandler.postDelayed(this, 20_000)
+        }
+    }
     private val nsdRefresh = Runnable {
         if (server != null) {
             unregisterNsd()
@@ -183,6 +189,8 @@ class MusicServerService : Service() {
             }
             bot = b
             if (b.token().isNotEmpty()) b.restart()
+            mainHandler.removeCallbacks(botWatch)
+            mainHandler.postDelayed(botWatch, 20_000)
             ServerState.error = null
             ServerState.running = true
         } catch (e: Exception) {
@@ -253,6 +261,7 @@ class MusicServerService : Service() {
     }
 
     private fun stopServer() {
+        mainHandler.removeCallbacks(botWatch)
         try { bot?.stop() } catch (_: Exception) {}
         bot = null
         unwatchNetwork()

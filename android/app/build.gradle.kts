@@ -11,8 +11,8 @@ android {
         applicationId = "com.ottomusic.server"
         minSdk = 30
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.3.1"
+        versionCode = 6
+        versionName = "0.3.2"
     }
 
     // Фиксированный ключ, чтобы новые сборки ставились поверх старых без удаления приложения.

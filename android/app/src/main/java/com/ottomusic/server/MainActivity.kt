@@ -125,6 +125,16 @@ class MainActivity : Activity() {
             setOnClickListener { onBotDisconnect() }
         }
         botStatus = label(13f, "#B8B8C8")
+        val botBg = Button(this).apply {
+            text = "Работа в фоне (батарея)"
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                } catch (_: Exception) {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                }
+            }
+        }
 
         root.addView(space(32))
         root.addView(botTitle)
@@ -138,6 +148,9 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52),
         ))
         root.addView(botOff, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52),
+        ))
+        root.addView(botBg, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52),
         ))
         root.addView(space(8))

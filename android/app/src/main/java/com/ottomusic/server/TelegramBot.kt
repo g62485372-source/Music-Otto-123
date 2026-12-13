@@ -81,7 +81,7 @@ class TelegramBot(
 
     /** Если связь «зависла» (смена сети, VPN), перезапускаем опрос. */
     fun poke() {
-        if (BotState.running && token().isNotEmpty() && System.currentTimeMillis() - BotState.lastOk > 35000) restart()
+        if (BotState.running && token().isNotEmpty() && System.currentTimeMillis() - BotState.lastOk > 45000) restart()
     }
 
     private fun alive(gen: Int) = gen == generation
@@ -154,9 +154,9 @@ class TelegramBot(
                 val pending = got > 0 || failed > 0
                 val updates = call(
                     tk, "getUpdates",
-                    JSONObject().put("offset", offset).put("timeout", if (pending) 2 else 25)
+                    JSONObject().put("offset", offset).put("timeout", if (pending) 2 else 15)
                         .put("allowed_updates", org.json.JSONArray().put("message")),
-                    readTimeoutMs = 45000,
+                    readTimeoutMs = 30000,
                 ) as? org.json.JSONArray
                 if (!alive(gen)) return
                 BotState.lastOk = System.currentTimeMillis()
@@ -279,6 +279,8 @@ class TelegramBot(
                         "Песен на телефоне: ${list.size}\n" +
                         "Принято за сеанс: ${BotState.saved}\n" +
                         "Я сейчас: ${BotState.message.ifEmpty { "жду песни…" }}" +
+                        "\nПоследний опрос Telegram: ${if (BotState.lastOk > 0) ((System.currentTimeMillis() - BotState.lastOk) / 1000).toString() + " с назад" else "ещё не было"}" +
+                        "\nБез ограничений батареи: " + (if (context.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)) "да" else "НЕТ (из-за этого бот может засыпать)") +
                         (if (level >= 0) "\nЗаряд: $level%" else ""),
                 )
             }
