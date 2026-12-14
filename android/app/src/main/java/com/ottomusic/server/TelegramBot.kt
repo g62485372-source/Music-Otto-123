@@ -141,6 +141,9 @@ class TelegramBot(
                 "ping" to "Проверка связи",
                 "memory" to "Что я помню о тебе",
                 "forget" to "Забыть всё",
+                "task" to "Поручить задачу агенту-программисту",
+                "accept" to "Принять правки агента",
+                "test" to "Проверить мастерскую и отправку файлов",
             )) cmds.put(JSONObject().put("command", c).put("description", d))
             call(tk, "setMyCommands", JSONObject().put("commands", cmds))
         } catch (_: Exception) {
