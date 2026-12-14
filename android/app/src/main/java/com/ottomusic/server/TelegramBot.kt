@@ -149,6 +149,7 @@ class TelegramBot(
         var owner = prefs.getLong("tg_owner", 0L)
         BotState.paired = owner != 0L
         var offset = prefs.getLong("tg_offset", 0L)
+        if (owner != 0L) try { resumeJobs(tk, owner) } catch (_: Exception) {}
 
         while (alive(gen)) {
             try {
@@ -385,6 +386,7 @@ class TelegramBot(
                 val acts = actRe.findAll(answer).map { it.groupValues[1] to it.groupValues[2].trim() }
                     .filter { it.first == "ПОИСК" || it.first == "ОТКРОЙ" }.toList().take(3)
                 if (acts.isEmpty()) break
+                if (files.isEmpty() && acts.any { it.first == "СОБЕРИ" }) htmlRe.find(answer)?.let { files["index.html"] = it.groupValues[1] }
                 rounds++
                 val res = StringBuilder()
                 for ((name, arg) in acts) res.append("[$name: $arg]\\n").append(if (name == "ПОИСК") webSearch(arg) else openPage(arg)).append("\\n\\n")
@@ -627,7 +629,8 @@ class TelegramBot(
 
     private val chatLock = java.util.concurrent.locks.ReentrantLock()
     private val fixTries = java.util.concurrent.ConcurrentHashMap<String, Int>()
-    private val fileRe = Regex("^ФАЙЛ:[ \\t]*(\\S+)[ \\t]*\\r?\\n```[^\\n]*\\n(.*?)\\r?\\n```[ \\t]*$", setOf(RegexOption.MULTILINE, RegexOption.DOT_MATCHES_ALL))
+    private val fileRe = Regex("^[ \\t*_#>]*ФАЙЛ:[ \\t*_`]*(\\S+?)[ \\t*_`]*\\r?\\n+[ \\t]*```[^\\n]*\\n(.*?)\\r?\\n[ \\t]*```[ \\t]*$", setOf(RegexOption.MULTILINE, RegexOption.DOT_MATCHES_ALL))
+    private val htmlRe = Regex("```html[ \\t]*\\r?\\n(.*?)\\r?\\n```", RegexOption.DOT_MATCHES_ALL)
 
     private fun gh(): GitHubWork? {
         val t = prefs.getString("gh_token", "").orEmpty()
@@ -671,6 +674,8 @@ class TelegramBot(
                 if (err != null) return err
                 files.clear()
             }
+            val has = try { g.listDir("projects/$name").contains("index.html") } catch (_: Exception) { false }
+            if (!has) return "Файлов игры «$name» в мастерской нет, собирать нечего. Пришли код блоком «ФАЙЛ: index.html» (в тройных кавычках ```html) и потом строку СОБЕРИ."
             val job = newJob()
             g.dispatch("build-apk.yml", mapOf("job" to job, "project" to name, "title" to title))
             watch(tk, owner, "apk", job, name, title)
@@ -765,7 +770,70 @@ class TelegramBot(
         }
     }
 
+    private val watching = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    @Synchronized private fun jobsLoad(): org.json.JSONArray =
+        try { org.json.JSONArray(prefs.getString("jobs_pending", "[]")) } catch (_: Exception) { org.json.JSONArray() }
+
+    @Synchronized private fun jobAdd(kind: String, job: String, project: String, title: String) {
+        val a = jobsLoad()
+        for (i in 0 until a.length()) if (a.getJSONObject(i).optString("job") == job) return
+        a.put(JSONObject().put("kind", kind).put("job", job).put("project", project).put("title", title).put("t", System.currentTimeMillis()))
+        prefs.edit().putString("jobs_pending", a.toString()).apply()
+    }
+
+    @Synchronized private fun jobDone(job: String) {
+        val a = jobsLoad()
+        val n = org.json.JSONArray()
+        for (i in 0 until a.length()) if (a.getJSONObject(i).optString("job") != job) n.put(a.getJSONObject(i))
+        prefs.edit().putString("jobs_pending", n.toString()).apply()
+    }
+
+    /** После перезапуска бота (например, прошивка убила сервис) продолжаем ждать начатые задания. */
+    private fun resumeJobs(tk: String, owner: Long) {
+        val a = jobsLoad()
+        val now = System.currentTimeMillis()
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            val job = o.optString("job")
+            if (now - o.optLong("t") > 2 * 3600_000L) { jobDone(job); continue }
+            if (watching.contains(job)) continue
+            val kind = o.optString("kind")
+            if (kind == "agent") watchAgent(tk, owner, job, o.optString("project"))
+            else watch(tk, owner, kind, job, o.optString("project"), o.optString("title"))
+        }
+    }
+
+    /** Проверка всей цепочки без ИИ: ключ GitHub, запись файла, облако, получение результата, отправка файла в чат. */
+    private fun selfTest(tk: String, owner: Long) {
+        Thread {
+            try {
+                val g = gh()
+                if (g == null) {
+                    send(tk, owner, "Ключ GitHub не задан в приложении Music Otto (блок «Мастерская бота»). Поэтому мастерская и агент не работали. Вставь ключ там и повтори /test.")
+                    return@Thread
+                }
+                send(tk, owner, "1/4 Проверяю ключ GitHub…")
+                send(tk, owner, "Ключ подошёл: " + g.check())
+                val job = newJob()
+                g.putFile("runs/$job/main.py", "import os\nos.makedirs('out', exist_ok=True)\nopen('out/hello.txt', 'w').write('ok')\nprint('Связь с мастерской работает')\n")
+                send(tk, owner, "2/4 Файл записан в репозиторий, запускаю в облаке (около минуты)…")
+                g.dispatch("run-code.yml", mapOf("job" to job, "lang" to "python"))
+                val run = g.waitRun(job, 8 * 60 * 1000L)
+                send(tk, owner, "3/4 Облако отработало: ${run.conclusion}")
+                val out = g.assets(job).firstOrNull { it.name.endsWith("output.txt") }
+                    ?.let { String(g.download(it.id), Charsets.UTF_8) } ?: "(вывода нет)"
+                send(tk, owner, "4/4 Результат: ${out.take(300)}\nСейчас пришлю тестовый файл.")
+                uploadBytes(tk, owner, "test.txt", "text/plain", "проверка отправки файла".toByteArray(), "Файл дошёл ✓ Вся цепочка работает.")
+            } catch (e: Exception) {
+                send(tk, owner, "Сломалось здесь: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }.start()
+    }
+
     private fun watchAgent(tk: String, owner: Long, job: String, task: String) {
+        if (!watching.add(job)) return
+        jobAdd("agent", job, task, task)
         val prog = Progress(tk, owner)
         Thread {
             try {
@@ -794,6 +862,9 @@ class TelegramBot(
             } catch (e: Exception) {
                 prog.remove()
                 send(tk, owner, "Не получилось дождаться агента: ${e.message}")
+            } finally {
+                watching.remove(job)
+                jobDone(job)
             }
         }.start()
     }
@@ -807,6 +878,8 @@ class TelegramBot(
 
     /** Ждёт задание в фоне; готовый файл или результат присылает сам, ошибки сборки отдаёт ИИ на исправление. */
     private fun watch(tk: String, owner: Long, kind: String, job: String, project: String, title: String) {
+        if (!watching.add(job)) return
+        jobAdd(kind, job, project, title)
         val prog = Progress(tk, owner)
         Thread {
             try {
@@ -861,6 +934,9 @@ class TelegramBot(
             } catch (e: Exception) {
                 prog.remove()
                 send(tk, owner, "Не получилось дождаться результата: ${e.message}")
+            } finally {
+                watching.remove(job)
+                jobDone(job)
             }
         }.start()
     }
@@ -1040,7 +1116,7 @@ class TelegramBot(
         } catch (e: AiException) {
             send(tk, owner, (e.message ?: "ИИ не ответил.") + (if (image != null) "\n(Возможно, эта модель не умеет смотреть картинки. Выбери в приложении модель, которая понимает изображения.)" else ""))
         } catch (e: Exception) {
-            send(tk, owner, "ИИ сейчас недоступен (нет связи или сервис занят). Попробуй позже.")
+            send(tk, owner, "ИИ сейчас недоступен (нет связи или сервис занят). Попробуй позже.\n(Причина: ${e.javaClass.simpleName}: ${(e.message ?: "").take(150)})")
         } finally {
             timer.interrupt()
             prog.remove()
@@ -1258,10 +1334,11 @@ class TelegramBot(
                 tk, owner,
                 "Пересылай мне песни, я сохраню их на телефон.\n\n" +
                     "/status: что делаю сейчас\n/count: сколько песен на телефоне\n" +
-                    "/last: последние принятые\n/find название: найти песню\n/ping: проверка связи\n/memory: что я о тебе помню\n/forget: забыть всё, что помню\n/guests: кому разрешено писать мне\n/invite: ссылка для друга\n/task описание: поручить задачу агенту-программисту\n/accept: принять правки агента",
+                    "/last: последние принятые\n/find название: найти песню\n/ping: проверка связи\n/memory: что я о тебе помню\n/forget: забыть всё, что помню\n/guests: кому разрешено писать мне\n/invite: ссылка для друга\n/task описание: поручить задачу агенту-программисту\n/accept: принять правки агента\n/test: проверить мастерскую и отправку файлов",
             )
             "/task" -> send(tk, owner, startTask(tk, owner, arg).let { if (it.startsWith("Агент взялся")) "Агент взялся за дело, отчёт придёт сам." else it })
             "/accept" -> send(tk, owner, acceptTask(arg))
+            "/test" -> { send(tk, owner, "Проверяю мастерскую и отправку файлов, пришлю по шагам."); selfTest(tk, owner) }
             "/ping" -> send(tk, owner, "На связи ✓")
             "/invite" -> {
                 val code = makeInvite()
