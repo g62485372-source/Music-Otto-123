@@ -105,10 +105,10 @@ class GitHubWork(private val token: String, repoName: String) {
     }
 
     /** Ждёт окончания запуска с таким номером задания (он же название запуска). */
-    fun waitRun(job: String, onProgress: (Int) -> Unit = {}): RunResult {
+    fun waitRun(job: String, maxMs: Long = 20 * 60 * 1000L, onProgress: (Int) -> Unit = {}): RunResult {
         val started = System.currentTimeMillis()
         var runId = 0L
-        while (System.currentTimeMillis() - started < 20 * 60 * 1000L) {
+        while (System.currentTimeMillis() - started < maxMs) {
             if (runId == 0L) {
                 val r = req("GET", "/actions/runs?event=workflow_dispatch&per_page=10")
                 if (r.code == 200) {
@@ -147,7 +147,19 @@ class GitHubWork(private val token: String, repoName: String) {
             }
             Thread.sleep(8000)
         }
-        throw IOException("слишком долго жду GitHub (больше 20 минут)")
+        throw IOException("слишком долго жду GitHub (больше ${maxMs / 60000} минут)")
+    }
+
+    /** Вливает ветку агента в main. Возвращает пояснение для пользователя. */
+    fun merge(branch: String): String {
+        val r = req("POST", "/merges", JSONObject().put("base", "main").put("head", branch).put("commit_message", "Принято: $branch"))
+        return when (r.code) {
+            201 -> "влито"
+            204 -> "уже было влито"
+            409 -> "конфликт: изменения не сошлись с main"
+            404 -> "ветка $branch не найдена"
+            else -> fail(r, "слияние")
+        }
     }
 
     /** Файлы результата этого задания из релиза results. */

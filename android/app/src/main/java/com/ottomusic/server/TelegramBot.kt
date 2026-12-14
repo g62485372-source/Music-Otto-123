@@ -509,7 +509,7 @@ class TelegramBot(
         return "забыто записей: ${l.size - keep.size}"
     }
 
-    private val actRe = Regex("(?m)^[ \\t*_>#`-]*(ПОИСК|БИБЛИОТЕКА|ПЕСНЯ|ПОМНИ|ЗАБУДЬ|ДУБЛИКАТЫ|СОБЕРИ|ЗАПУСТИ|ЧИТАЙ|ПРОЕКТЫ|ОТКРОЙ)[ \\t*_]*:[ \\t*_]*(.*)$")
+    private val actRe = Regex("(?m)^[ \\t*_>#`-]*(ПОИСК|БИБЛИОТЕКА|ПЕСНЯ|ПОМНИ|ЗАБУДЬ|ДУБЛИКАТЫ|СОБЕРИ|ЗАПУСТИ|ЧИТАЙ|ПРОЕКТЫ|ОТКРОЙ|ЗАДАЧА)[ \\t*_]*:[ \\t*_]*(.*)$")
 
     private fun lineOf(t: Track): String {
         val s = t.durationMs / 1000
@@ -619,6 +619,7 @@ class TelegramBot(
         "ЧИТАЙ" -> readRepo(arg)
         "ПРОЕКТЫ" -> listProjects()
         "ОТКРОЙ" -> openPage(arg)
+        "ЗАДАЧА" -> startTask(tk, owner, arg)
         else -> "неизвестное действие"
     }
 
@@ -746,6 +747,62 @@ class TelegramBot(
         } finally {
             conn.disconnect()
         }
+    }
+
+    // ───────── Агент-программист: задача уходит в облако, отчёт и правки приходят в чат ─────────
+
+    private fun startTask(tk: String, owner: Long, task: String): String {
+        val g = gh() ?: return "Ключ GitHub не задан в приложении Music Otto, агента запустить нельзя."
+        if (task.trim().length < 5) return "Опиши задачу подробнее."
+        return try {
+            val job = newJob()
+            g.dispatch("agent.yml", mapOf("job" to job, "task" to task.trim().take(3000), "mode" to "run"))
+            prefs.edit().putString("last_task", job).apply()
+            watchAgent(tk, owner, job, task.trim())
+            "Агент взялся за задачу (задание $job). Обычно это от 1 до 20 минут, отчёт придёт в чат сам. Скажи пользователю это коротко."
+        } catch (e: Exception) {
+            "Не получилось запустить агента: ${e.message}"
+        }
+    }
+
+    private fun watchAgent(tk: String, owner: Long, job: String, task: String) {
+        val prog = Progress(tk, owner)
+        Thread {
+            try {
+                val g = gh() ?: return@Thread
+                prog.set(5, "Агент работает…")
+                val run = g.waitRun(job, 55 * 60 * 1000L) { p -> prog.set(5 + p * 90 / 100, "Агент работает…") }
+                prog.set(97, "Забираю отчёт…")
+                val assets = g.assets(job)
+                val rep = assets.firstOrNull { it.name.endsWith("report.md") }
+                    ?.let { String(g.download(it.id), Charsets.UTF_8) }
+                    ?: "Отчёта нет, итог запуска: ${run.conclusion}. Лог: ${run.url}"
+                val patch = assets.firstOrNull { it.name.endsWith("changes.patch") }
+                prog.finish("Агент закончил ✓")
+                val changed = patch != null && patch.size > 0
+                send(tk, owner, "Задача: ${task.take(200)}\n\n${rep.take(3300)}\n\n" +
+                    if (changed) "Правки лежат в ветке agent/$job, в основную ветку они пока не попали.\nПринять: /accept $job\nОтклонить: просто ничего не делай." else "Файлы агент не менял.")
+                if (changed && patch!!.size <= 49L * 1024 * 1024) {
+                    uploadBytes(tk, owner, "$job.patch", "text/plain", g.download(patch.id), "Правки агента (патч)")
+                }
+                chatLock.lock()
+                try {
+                    history.add("assistant" to "[Агент выполнил задачу «${task.take(120)}» (задание $job). Отчёт отправлен пользователю.]")
+                    while (history.size > 24) history.removeAt(0)
+                    saveHist()
+                } finally { chatLock.unlock() }
+            } catch (e: Exception) {
+                prog.remove()
+                send(tk, owner, "Не получилось дождаться агента: ${e.message}")
+            }
+        }.start()
+    }
+
+    private fun acceptTask(arg: String): String {
+        val g = gh() ?: return "Ключ GitHub не задан в приложении."
+        val job = arg.trim().ifEmpty { prefs.getString("last_task", "").orEmpty() }
+        if (!Regex("^j\\d+$").matches(job)) return "Напиши так: /accept номер_задания"
+        return try { "Ветка agent/$job: ${g.merge("agent/$job")}." } catch (e: Exception) { "Не получилось принять: ${e.message}" }
     }
 
     /** Ждёт задание в фоне; готовый файл или результат присылает сам, ошибки сборки отдаёт ИИ на исправление. */
@@ -920,6 +977,7 @@ class TelegramBot(
                 sys.append("Всё, что скрипт сохранит в папку out/, придёт пользователю архивом, а вывод программы вернётся тебе сообщением.\n")
                 sys.append("ЧИТАЙ: projects/имя/index.html — прочитать файл из мастерской (чтобы изменить уже сделанную игру, сначала прочитай её, потом пришли исправленные файлы целиком).\n")
                 sys.append("ПРОЕКТЫ: — список сделанных игр.\n")
+                sys.append("ЗАДАЧА: подробное описание в одну строку — поручить настоящему агенту-программисту в облаке (он сам читает и правит файлы репозитория, запускает код и тесты, ищет в интернете, работает до 20 минут). Используй для серьёзной работы с кодом: многофайловые программы, исправление и проверка, исследования с запуском. Простые игры собирай через СОБЕРИ, короткие скрипты запускай через ЗАПУСТИ. Отчёт придёт пользователю сам; правки попадают в отдельную ветку, а в основную только после команды пользователя /accept.\n")
                 sys.append("После СОБЕРИ или ЗАПУСТИ не выдумывай результат: скажи, что запущено и что файл или ответ придёт сам. Сообщения «[Служебное сообщение от системы…]» приходят не от пользователя, это итог твоей работы.\n")
             }
             val summ = prefs.getString("ai_sum", "").orEmpty()
@@ -1200,8 +1258,10 @@ class TelegramBot(
                 tk, owner,
                 "Пересылай мне песни, я сохраню их на телефон.\n\n" +
                     "/status: что делаю сейчас\n/count: сколько песен на телефоне\n" +
-                    "/last: последние принятые\n/find название: найти песню\n/ping: проверка связи\n/memory: что я о тебе помню\n/forget: забыть всё, что помню\n/guests: кому разрешено писать мне\n/invite: ссылка для друга",
+                    "/last: последние принятые\n/find название: найти песню\n/ping: проверка связи\n/memory: что я о тебе помню\n/forget: забыть всё, что помню\n/guests: кому разрешено писать мне\n/invite: ссылка для друга\n/task описание: поручить задачу агенту-программисту\n/accept: принять правки агента",
             )
+            "/task" -> send(tk, owner, startTask(tk, owner, arg).let { if (it.startsWith("Агент взялся")) "Агент взялся за дело, отчёт придёт сам." else it })
+            "/accept" -> send(tk, owner, acceptTask(arg))
             "/ping" -> send(tk, owner, "На связи ✓")
             "/invite" -> {
                 val code = makeInvite()
