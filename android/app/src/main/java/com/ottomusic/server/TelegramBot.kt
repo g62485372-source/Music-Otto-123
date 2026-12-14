@@ -225,7 +225,7 @@ class TelegramBot(
             if (audio == null) return owner
         }
         if (from != owner) {
-            send(tk, chat, "Это личный бот.")
+            guestEntry(tk, chat, from, m, owner)
             return owner
         }
         if (audio != null) {
@@ -238,26 +238,175 @@ class TelegramBot(
         return owner
     }
 
+    // ───────── Гости: люди, которым хозяин разрешил пользоваться ботом ─────────
+
+    private fun idSet(key: String): MutableSet<Long> =
+        prefs.getString(key, "").orEmpty().split(",").mapNotNull { it.trim().toLongOrNull() }.toMutableSet()
+
+    private fun idSave(key: String, s: Set<Long>) {
+        prefs.edit().putString(key, s.joinToString(",")).apply()
+    }
+
+    /** Одноразовые приглашения для друзей: ссылка вида t.me/бот?start=код, живёт сутки. */
+    private fun makeInvite(): String {
+        val chars = "abcdefghijklmnopqrstuvwxyz0123456789"
+        val rnd = java.security.SecureRandom()
+        val code = (1..10).map { chars[rnd.nextInt(chars.length)] }.joinToString("")
+        val now = System.currentTimeMillis()
+        val keep = prefs.getString("tg_invites", "").orEmpty().split(",")
+            .filter { it.contains("@") && (it.substringAfter("@").toLongOrNull() ?: 0L) > now }.toMutableList()
+        keep.add("$code@${now + 24 * 3600_000L}")
+        prefs.edit().putString("tg_invites", keep.joinToString(",")).apply()
+        return code
+    }
+
+    private fun takeInvite(code: String): Boolean {
+        val now = System.currentTimeMillis()
+        var ok = false
+        val keep = ArrayList<String>()
+        for (e in prefs.getString("tg_invites", "").orEmpty().split(",").filter { it.contains("@") }) {
+            val t = e.substringAfter("@").toLongOrNull() ?: 0L
+            if (t < now) continue
+            if (!ok && e.substringBefore("@") == code) { ok = true; continue }
+            keep.add(e)
+        }
+        prefs.edit().putString("tg_invites", keep.joinToString(",")).apply()
+        return ok
+    }
+
+    /** Чужой написал боту: незнакомому — запрос хозяину, одобренному — разговор. */
+    private fun guestEntry(tk: String, chat: Long, from: Long, m: JSONObject, owner: Long) {
+        if (from in idSet("tg_denied")) return
+        val txt0 = m.optString("text").trim()
+        if (from !in idSet("tg_guests") && txt0.startsWith("/start ") && takeInvite(txt0.substringAfter(' ').trim())) {
+            val g = idSet("tg_guests"); g.add(from); idSave("tg_guests", g)
+            val pnd = idSet("tg_pending"); pnd.remove(from); idSave("tg_pending", pnd)
+            val u = m.optJSONObject("from")
+            val nm = (u?.optString("first_name").orEmpty() + " " + u?.optString("last_name").orEmpty()).trim()
+            send(tk, owner, "Друг пришёл по твоей ссылке: $nm, номер $from. Он уже может писать. Убрать: /remove $from")
+            send(tk, chat, "Привет! Я Otto-тян. Просто пиши мне: можно поболтать, спросить что угодно, найти новости в интернете или прислать фото.")
+            return
+        }
+        if (from !in idSet("tg_guests")) {
+            val pend = idSet("tg_pending")
+            if (from in pend) return
+            pend.add(from)
+            idSave("tg_pending", pend)
+            val u = m.optJSONObject("from")
+            val name = (u?.optString("first_name").orEmpty() + " " + u?.optString("last_name").orEmpty()).trim()
+            val un = u?.optString("username").orEmpty()
+            send(tk, owner, "Кто-то просит доступ к боту: $name" + (if (un.isNotEmpty()) " (@$un)" else "") + ", номер $from.\\nРазрешить: /allow $from\\nОтказать: /deny $from")
+            send(tk, chat, "Привет! Это личный бот. Я спросила разрешение у хозяина. Если он разрешит, я сразу напишу тебе.")
+            return
+        }
+        guestChat(tk, chat, from, m)
+    }
+
+    private val guestHist = HashMap<Long, ArrayList<Pair<String, String>>>()
+
+    private fun photoB64(tk: String, m: JSONObject): String {
+        val arr = m.getJSONArray("photo")
+        var pick: JSONObject? = null
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (o.optInt("width") <= 1280) pick = o
+        }
+        val o = pick ?: arr.getJSONObject(0)
+        val info = call(tk, "getFile", JSONObject().put("file_id", o.getString("file_id"))) as JSONObject
+        val conn = URL("https://api.telegram.org/file/bot$tk/" + info.getString("file_path")).openConnection() as HttpURLConnection
+        val bytes = try {
+            conn.connectTimeout = 15000
+            conn.readTimeout = 30000
+            conn.inputStream.readBytes()
+        } finally {
+            conn.disconnect()
+        }
+        return android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+    }
+
+    /** Гость: разговор, поиск, чтение страниц, фото. Без песен, библиотеки хозяина, мастерской и памяти хозяина. */
+    private fun guestChat(tk: String, chat: Long, uid: Long, m: JSONObject) {
+        if (m.has("audio") || m.has("document") || m.has("voice") || m.has("video")) {
+            send(tk, chat, "Песни и файлы я принимаю только от хозяина.")
+            return
+        }
+        var text = m.optString("text").trim()
+        var image: String? = null
+        if (m.has("photo")) {
+            image = try { photoB64(tk, m) } catch (_: Exception) { null }
+            text = m.optString("caption").ifBlank { "Посмотри на это фото и расскажи, что на нём." }
+        }
+        if (text.isEmpty()) return
+        if (text.startsWith("/")) {
+            when (text.substringBefore(' ').substringBefore('@').lowercase()) {
+                "/start", "/help" -> send(tk, chat, "Привет! Я Otto-тян. Просто пиши мне: можно поболтать, спросить что угодно, найти новости в интернете или прислать фото. Песни и файлы принимает только хозяин.")
+                "/ping" -> send(tk, chat, "На связи ✓")
+                else -> send(tk, chat, "Эта команда только для хозяина.")
+            }
+            return
+        }
+        val key = prefs.getString("ai_key", "").orEmpty()
+        if (key.isEmpty()) {
+            send(tk, chat, "Разговор пока не подключён у хозяина.")
+            return
+        }
+        val day = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+        val ck = "g_cnt_${uid}_$day"
+        val n = prefs.getInt(ck, 0)
+        val lim = prefs.getInt("guest_limit", 40)
+        if (n >= lim) {
+            send(tk, chat, "На сегодня лимит сообщений закончился ($lim). Приходи завтра.")
+            return
+        }
+        prefs.edit().putInt(ck, n + 1).apply()
+        try { call(tk, "sendChatAction", JSONObject().put("chat_id", chat).put("action", "typing")) } catch (_: Exception) {}
+        try {
+            val own = prefs.getString("ai_model", "").orEmpty().trim()
+            val models = if (own.isNotEmpty()) listOf(own) else listOf("deepseek-flash", "deepseek-chat")
+            val sys = StringBuilder()
+            sys.append("Ты Otto-тян, дружелюбный бот-помощник. Отвечай по-русски, коротко и тепло, без лишнего форматирования.\\n")
+            sys.append("Сейчас " + java.text.SimpleDateFormat("d MMMM yyyy, EEEE, HH:mm", java.util.Locale("ru")).format(java.util.Date()) + ".\\n")
+            sys.append("Ты разговариваешь с гостем, которого пустил хозяин бота. У тебя нет доступа к музыке, файлам, памяти и личным данным хозяина, не рассказывай о них и не придумывай. Ты умеешь болтать, отвечать на вопросы, искать в интернете и смотреть фото.\\n")
+            sys.append("Чтобы найти свежие факты, ответь ОДНОЙ строкой «ПОИСК: короткий запрос»; чтобы прочитать страницу, «ОТКРОЙ: ссылка». Я выполню и вернусь с результатом. Никогда не показывай эти служебные строки пользователю. Отвечай по найденному, называя источник и дату, не выдумывай.\\n")
+            val msgs = org.json.JSONArray().put(JSONObject().put("role", "system").put("content", sys.toString()))
+            val hist = guestHist.getOrPut(uid) { ArrayList() }
+            for ((r, c) in hist.takeLast(12)) msgs.put(JSONObject().put("role", r).put("content", c))
+            if (image != null) {
+                val parts = org.json.JSONArray()
+                    .put(JSONObject().put("type", "text").put("text", text))
+                    .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$image")))
+                msgs.put(JSONObject().put("role", "user").put("content", parts))
+            } else {
+                msgs.put(JSONObject().put("role", "user").put("content", text))
+            }
+            var answer = askAi(key, models, msgs)
+            var rounds = 0
+            while (rounds < 3) {
+                val acts = actRe.findAll(answer).map { it.groupValues[1] to it.groupValues[2].trim() }
+                    .filter { it.first == "ПОИСК" || it.first == "ОТКРОЙ" }.toList().take(3)
+                if (acts.isEmpty()) break
+                rounds++
+                val res = StringBuilder()
+                for ((name, arg) in acts) res.append("[$name: $arg]\\n").append(if (name == "ПОИСК") webSearch(arg) else openPage(arg)).append("\\n\\n")
+                msgs.put(JSONObject().put("role", "assistant").put("content", answer))
+                msgs.put(JSONObject().put("role", "user").put("content", "Результаты:\\n$res\\nТеперь ответь пользователю по-русски, коротко и тепло. Не упоминай служебные слова."))
+                answer = askAi(key, models, msgs)
+            }
+            answer = answer.replace(actRe, "").trim()
+            if (answer.isEmpty()) answer = "Не смогла ответить, попробуй спросить иначе."
+            hist.add("user" to (if (image != null) "[прислал фото] $text" else text))
+            hist.add("assistant" to answer)
+            while (hist.size > 16) hist.removeAt(0)
+            send(tk, chat, answer.take(3500))
+        } catch (e: Exception) {
+            send(tk, chat, "Сейчас не получается ответить. Попробуй чуть позже.")
+        }
+    }
+
     /** Фото от пользователя: отдаём модели вместе с подписью (если модель умеет смотреть картинки). */
     private fun photoChat(tk: String, owner: Long, m: JSONObject) {
         try {
-            val arr = m.getJSONArray("photo")
-            var pick: JSONObject? = null
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                if (o.optInt("width") <= 1280) pick = o
-            }
-            val o = pick ?: arr.getJSONObject(0)
-            val info = call(tk, "getFile", JSONObject().put("file_id", o.getString("file_id"))) as JSONObject
-            val conn = URL("https://api.telegram.org/file/bot$tk/" + info.getString("file_path")).openConnection() as HttpURLConnection
-            val bytes = try {
-                conn.connectTimeout = 15000
-                conn.readTimeout = 30000
-                conn.inputStream.readBytes()
-            } finally {
-                conn.disconnect()
-            }
-            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            val b64 = photoB64(tk, m)
             val cap = m.optString("caption").ifBlank { "Посмотри на это фото и расскажи, что на нём." }
             chat(tk, owner, cap, false, b64)
         } catch (e: Exception) {
@@ -1051,9 +1200,54 @@ class TelegramBot(
                 tk, owner,
                 "Пересылай мне песни, я сохраню их на телефон.\n\n" +
                     "/status: что делаю сейчас\n/count: сколько песен на телефоне\n" +
-                    "/last: последние принятые\n/find название: найти песню\n/ping: проверка связи\n/memory: что я о тебе помню\n/forget: забыть всё, что помню",
+                    "/last: последние принятые\n/find название: найти песню\n/ping: проверка связи\n/memory: что я о тебе помню\n/forget: забыть всё, что помню\n/guests: кому разрешено писать мне\n/invite: ссылка для друга",
             )
             "/ping" -> send(tk, owner, "На связи ✓")
+            "/invite" -> {
+                val code = makeInvite()
+                val un = BotState.username
+                send(tk, owner, if (un.isNotEmpty())
+                    "Перешли другу эту ссылку: https://t.me/$un?start=$code\nОна одноразовая и работает сутки. Для каждого друга делай новую: /invite"
+                else "Пусть друг найдёт бота и отправит ему: /start $code\nКод одноразовый и работает сутки.")
+            }
+            "/allow" -> {
+                val id = arg.toLongOrNull()
+                if (id == null) send(tk, owner, "Напиши так: /allow номер") else {
+                    val g = idSet("tg_guests"); g.add(id); idSave("tg_guests", g)
+                    val pnd = idSet("tg_pending"); pnd.remove(id); idSave("tg_pending", pnd)
+                    val dn = idSet("tg_denied"); dn.remove(id); idSave("tg_denied", dn)
+                    send(tk, owner, "Разрешила: $id. Гости могут болтать, искать в интернете и присылать фото. Песни, твою библиотеку и мастерскую они не видят.")
+                    send(tk, id, "Хозяин разрешил! Можешь писать мне что угодно.")
+                }
+            }
+            "/deny" -> {
+                val id = arg.toLongOrNull()
+                if (id == null) send(tk, owner, "Напиши так: /deny номер") else {
+                    val dn = idSet("tg_denied"); dn.add(id); idSave("tg_denied", dn)
+                    val pnd = idSet("tg_pending"); pnd.remove(id); idSave("tg_pending", pnd)
+                    val g = idSet("tg_guests"); g.remove(id); idSave("tg_guests", g)
+                    send(tk, owner, "Отказала: $id. Больше он мне не напишет.")
+                }
+            }
+            "/remove" -> {
+                val id = arg.toLongOrNull()
+                if (id == null) send(tk, owner, "Напиши так: /remove номер") else {
+                    val g = idSet("tg_guests"); g.remove(id); idSave("tg_guests", g)
+                    guestHist.remove(id)
+                    send(tk, owner, "Убрала из гостей: $id.")
+                }
+            }
+            "/guests" -> {
+                val g = idSet("tg_guests")
+                send(tk, owner, if (g.isEmpty()) "Гостей пока нет. Пусть человек напишет боту, я спрошу у тебя разрешение." else "Гости: " + g.joinToString(", ") + "\nУбрать: /remove номер\nЛимит сообщений в день на гостя: " + prefs.getInt("guest_limit", 40) + " (изменить: /limit число)")
+            }
+            "/limit" -> {
+                val n = arg.toIntOrNull()
+                if (n == null || n < 1 || n > 1000) send(tk, owner, "Напиши так: /limit 40 (сколько сообщений в день можно каждому гостю)") else {
+                    prefs.edit().putInt("guest_limit", n).apply()
+                    send(tk, owner, "Теперь каждому гостю можно писать до $n сообщений в день.")
+                }
+            }
             "/memory" -> {
                 val m = memList()
                 val sm = prefs.getString("ai_sum", "").orEmpty()
