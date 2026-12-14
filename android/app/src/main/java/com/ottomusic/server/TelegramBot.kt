@@ -386,10 +386,9 @@ class TelegramBot(
                 val acts = actRe.findAll(answer).map { it.groupValues[1] to it.groupValues[2].trim() }
                     .filter { it.first == "ПОИСК" || it.first == "ОТКРОЙ" }.toList().take(3)
                 if (acts.isEmpty()) break
-                if (files.isEmpty() && acts.any { it.first == "СОБЕРИ" }) htmlRe.find(answer)?.let { files["index.html"] = it.groupValues[1] }
                 rounds++
                 val res = StringBuilder()
-                for ((name, arg) in acts) res.append("[$name: $arg]\\n").append(if (name == "ПОИСК") webSearch(arg) else openPage(arg)).append("\\n\\n")
+                for ((name, arg) in acts) res.append("[$name: $arg]\n").append(if (name == "ПОИСК") webSearch(arg) else openPage(arg)).append("\n\n")
                 msgs.put(JSONObject().put("role", "assistant").put("content", answer))
                 msgs.put(JSONObject().put("role", "user").put("content", "Результаты:\\n$res\\nТеперь ответь пользователю по-русски, коротко и тепло. Не упоминай служебные слова."))
                 answer = askAi(key, models, msgs)
@@ -1092,6 +1091,7 @@ class TelegramBot(
                 val plain = answer.replace(fileRe, "")
                 val acts = actRe.findAll(plain).map { it.groupValues[1] to it.groupValues[2].trim() }.toList().take(3)
                 if (acts.isEmpty()) break
+                if (files.isEmpty() && acts.any { it.first == "СОБЕРИ" }) htmlRe.find(answer)?.let { files["index.html"] = it.groupValues[1] }
                 rounds++
                 try { call(tk, "sendChatAction", JSONObject().put("chat_id", owner).put("action", "typing")) } catch (_: Exception) {}
                 val res = StringBuilder()
