@@ -1268,24 +1268,39 @@ class TelegramBot(
 
     private fun brief(t: String): String = t.replace(Regex("\\s+"), " ").take(160)
 
+    /** Текст из delta/message: content бывает строкой или списком частей. */
+    private fun aiText(o: JSONObject?): String {
+        val c = o?.opt("content") ?: return ""
+        return when (c) {
+            is String -> if (c == "null") "" else c
+            is org.json.JSONArray -> (0 until c.length()).joinToString("") { i ->
+                val e = c.opt(i)
+                if (e is JSONObject) e.optString("text") else e?.toString().orEmpty()
+            }
+            else -> ""
+        }
+    }
+
     private fun askAi(key: String, models: List<String>, msgs: org.json.JSONArray, onChars: ((Int) -> Unit)? = null): String {
         var last: String? = null
         val host = try { URL(aiEndpoint()).host } catch (_: Exception) { "ИИ" }
-        for (model in models) {
+        for (model in models) for (streaming in listOf(true, false)) {
             val conn = URL(aiEndpoint()).openConnection() as HttpURLConnection
             try {
                 conn.requestMethod = "POST"
                 conn.connectTimeout = 15000
-                conn.readTimeout = 90000
+                conn.readTimeout = if (streaming) 90000 else 200000
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.setRequestProperty("Authorization", "Bearer $key")
-                val body = JSONObject().put("model", model).put("messages", msgs).put("max_tokens", 6000).put("stream", true)
+                val body = JSONObject().put("model", model).put("messages", msgs).put("max_tokens", 6000).put("stream", streaming)
                 conn.outputStream.use { it.write(body.toString().toByteArray()) }
                 val code = conn.responseCode
                 if (code in 200..299) {
                     val sb = StringBuilder()
                     val raw = StringBuilder()
+                    var think = 0
+                    var fin = ""
                     conn.inputStream.bufferedReader().use { r ->
                         while (true) {
                             val line = r.readLine() ?: break
@@ -1295,8 +1310,14 @@ class TelegramBot(
                                 if (d == "[DONE]") break
                                 try {
                                     val ch = JSONObject(d).optJSONArray("choices")?.optJSONObject(0)
-                                    val piece = ch?.optJSONObject("delta")?.optString("content").orEmpty()
-                                    if (piece.isNotEmpty() && piece != "null") {
+                                    val dl = ch?.optJSONObject("delta")
+                                    think += (dl?.optString("reasoning_content").orEmpty() + dl?.optString("reasoning").orEmpty()).replace("null", "").length
+                                    val fr = ch?.optString("finish_reason").orEmpty()
+                                    if (fr.isNotEmpty() && fr != "null") fin = fr
+                                    var piece = aiText(dl)
+                                    if (piece.isEmpty()) piece = aiText(ch?.optJSONObject("message"))
+                                    if (piece.isEmpty()) piece = ch?.optString("text").orEmpty().let { if (it == "null") "" else it }
+                                    if (piece.isNotEmpty()) {
                                         sb.append(piece)
                                         onChars?.invoke(sb.length)
                                     }
@@ -1309,11 +1330,17 @@ class TelegramBot(
                     var out = sb.toString().trim()
                     if (out.isEmpty() && raw.isNotEmpty()) {
                         out = try {
-                            JSONObject(raw.toString()).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").trim()
+                            val ch0 = JSONObject(raw.toString()).getJSONArray("choices").getJSONObject(0)
+                            fin = ch0.optString("finish_reason")
+                            val m = ch0.optJSONObject("message")
+                            think += (m?.optString("reasoning_content").orEmpty()).replace("null", "").length
+                            aiText(m).trim()
                         } catch (_: Exception) { "" }
                     }
                     if (out.isNotEmpty()) return out
-                    last = "ИИ вернул пустой ответ."
+                    last = "ИИ вернул пустой ответ (модель «$model», ${if (streaming) "потоком" else "обычным способом"}, рассуждал $think знаков, остановка: ${fin.ifEmpty { "нет данных" }}" +
+                        (if (raw.isNotEmpty()) ", начало ответа: ${raw.toString().take(160)}" else "") + ")." +
+                        (if (think > 0 && fin == "length") "\nМодель потратила все токены на размышления. Выбери в приложении модель без «размышлений» (например, deepseek-flash)." else "")
                     continue
                 }
                 val text = (conn.errorStream ?: conn.inputStream).bufferedReader().use { it.readText() }
