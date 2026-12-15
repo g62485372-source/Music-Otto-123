@@ -513,7 +513,7 @@ class TelegramBot(
         return "забыто записей: ${l.size - keep.size}"
     }
 
-    private val actRe = Regex("(?m)^[ \\t*_>#`-]*(ПОИСК|БИБЛИОТЕКА|ПЕСНЯ|ПОМНИ|ЗАБУДЬ|ДУБЛИКАТЫ|СОБЕРИ|ЗАПУСТИ|ЧИТАЙ|ПРОЕКТЫ|ОТКРОЙ|ЗАДАЧА)[ \\t*_]*:[ \\t*_]*(.*)$")
+    private val actRe = Regex("(?m)^[ \\t*_>#`-]*(ПОИСК|БИБЛИОТЕКА|ПЕСНЯ|ПОМНИ|ЗАБУДЬ|ДУБЛИКАТЫ|СОБЕРИ|ЗАПУСТИ|ЧИТАЙ|ПРОЕКТЫ|ОТКРОЙ|ЗАДАЧА|ИГРА)[ \\t*_]*:[ \\t*_]*(.*)$")
 
     private fun lineOf(t: Track): String {
         val s = t.durationMs / 1000
@@ -624,6 +624,7 @@ class TelegramBot(
         "ПРОЕКТЫ" -> listProjects()
         "ОТКРОЙ" -> openPage(arg)
         "ЗАДАЧА" -> startTask(tk, owner, arg)
+        "ИГРА" -> startGame(tk, owner, arg)
         else -> "неизвестное действие"
     }
 
@@ -801,7 +802,8 @@ class TelegramBot(
             if (now - o.optLong("t") > 2 * 3600_000L) { jobDone(job); continue }
             if (watching.contains(job)) continue
             val kind = o.optString("kind")
-            if (kind == "agent") watchAgent(tk, owner, job, o.optString("project"))
+            if (kind == "game") watchGame(tk, owner, job, o.optString("project"), o.optString("title"))
+            else if (kind == "agent") watchAgent(tk, owner, job, o.optString("project"))
             else watch(tk, owner, kind, job, o.optString("project"), o.optString("title"))
         }
     }
@@ -829,6 +831,85 @@ class TelegramBot(
                 uploadBytes(tk, owner, "test.txt", "text/plain", "проверка отправки файла".toByteArray(), "Файл дошёл ✓ Вся цепочка работает.")
             } catch (e: Exception) {
                 send(tk, owner, "Сломалось здесь: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }.start()
+    }
+
+    private fun startGame(tk: String, owner: Long, arg: String): String {
+        val g = gh() ?: return "Ключ GitHub не задан в приложении Music Otto, игру сделать нельзя."
+        val parts = arg.split("|", limit = 3).map { it.trim() }
+        val (name, title, desc) = when {
+            parts.size >= 3 -> Triple(sanitizeName(parts[0]), parts[1].ifEmpty { "Игра" }, parts[2])
+            parts.size == 2 -> Triple(sanitizeName(parts[0]), parts[1].ifEmpty { "Игра" }, parts[1])
+            else -> Triple("game" + (System.currentTimeMillis() / 1000 % 100000), parts[0].split(" ").take(3).joinToString(" ").take(30), parts[0])
+        }
+        if (desc.length < 3) return "Опиши игру подробнее."
+        return try {
+            val job = newJob()
+            g.dispatch("agent.yml", mapOf("job" to job, "task" to GameTask.make(name, title, desc.take(3000)), "mode" to "run", "kind" to "game"))
+            watchGame(tk, owner, job, name, title)
+            "Игра «$title» запущена через агента (задание $job): он напишет её, проверит в настоящем браузере и соберёт APK. Это 5–25 минут, готовый файл придёт сам. Скажи пользователю это коротко."
+        } catch (e: Exception) {
+            "Не получилось запустить игру: ${e.message}"
+        }
+    }
+
+    private fun watchGame(tk: String, owner: Long, job: String, name: String, title: String) {
+        if (!watching.add(job)) return
+        jobAdd("game", job, name, title)
+        val prog = Progress(tk, owner)
+        Thread {
+            try {
+                val g = gh() ?: return@Thread
+                prog.set(3, "Пишу и проверяю игру…")
+                val run = g.waitRun(job, 55 * 60 * 1000L) { p -> prog.set(3 + p * 65 / 100, "Пишу и проверяю игру…") }
+                prog.set(68, "Забираю результат…")
+                val assets = g.assets(job)
+                val rep = assets.firstOrNull { it.name.endsWith("report.md") }
+                    ?.let { String(g.download(it.id), Charsets.UTF_8) }
+                    ?: "Отчёта нет, итог запуска: ${run.conclusion}. Лог: ${run.url}"
+                val patch = assets.firstOrNull { it.name.endsWith("changes.patch") }
+                if (patch == null || patch.size == 0L) {
+                    prog.remove()
+                    send(tk, owner, "Игру «$title» агент не сделал.\n\n${rep.take(3000)}")
+                    return@Thread
+                }
+                prog.set(70, "Собираю APK…")
+                val bj = job + "b"
+                g.dispatch("build-apk.yml", mapOf("job" to bj, "project" to name, "title" to title, "ref" to "agent/$job"))
+                val run2 = g.waitRun(bj) { p -> prog.set(70 + p * 27 / 100, "Собираю APK…") }
+                val a2 = g.assets(bj)
+                val apk = a2.firstOrNull { it.name.endsWith(".apk") }
+                if (apk == null) {
+                    val err = a2.firstOrNull { it.name.endsWith("error.txt") }?.let { String(g.download(it.id), Charsets.UTF_8) }
+                        ?: "Сборка закончилась с результатом «${run2.conclusion}». Лог: ${run2.url}"
+                    prog.remove()
+                    send(tk, owner, "Игра «$title» написана и проверена, но APK не собрался.\n${err.take(1500)}")
+                    return@Thread
+                }
+                if (apk.size > 49L * 1024 * 1024) {
+                    prog.remove()
+                    send(tk, owner, "Игра «$title» собралась, но файл больше 50 МБ, Telegram такой не принимает.")
+                    return@Thread
+                }
+                prog.set(98, "Отправляю…")
+                send(tk, owner, rep.substringBefore("\n---").replace("# Отчёт агента", "").trim().take(1800))
+                uploadBytes(tk, owner, "$name.apk", "application/vnd.android.package-archive", g.download(apk.id), "«$title» готова ✓ Установи файл и открой.")
+                prog.finish("Готово ✓")
+                try { g.merge("agent/$job") } catch (_: Exception) {}
+                memAdd("Агент сделал игру «$title» (проект $name)")
+                chatLock.lock()
+                try {
+                    history.add("assistant" to "[Игра «$title» (проект $name) сделана агентом и проверена в браузере, APK отправлен пользователю. Для доработки используй ИГРА с тем же именем проекта.]")
+                    while (history.size > 24) history.removeAt(0)
+                    saveHist()
+                } finally { chatLock.unlock() }
+            } catch (e: Exception) {
+                prog.remove()
+                send(tk, owner, "Не получилось дождаться игры: ${e.message}")
+            } finally {
+                watching.remove(job)
+                jobDone(job)
             }
         }.start()
     }
@@ -1045,6 +1126,7 @@ class TelegramBot(
             sys.append("Если пользователь прислал фото, посмотри его и ответь по делу. На обычную болтовню и простые вопросы отвечай обычным текстом, без действий. Команды бота: /status /count /last /find /help /ping /memory /forget.\n")
             if (gh() != null) {
                 sys.append("МАСТЕРСКАЯ (работает через GitHub, доступна). Можешь делать игры и запускать код:\n")
+                sys.append("ИГРА: имя | Название | подробное описание игры (в одну строку) — ГЛАВНЫЙ способ сделать игру. Настоящий агент-программист в облаке сам напишет игру, прогонит её в настоящем браузере на телефонном экране (проверит, что кнопка «Играть» нажимается, игра идёт, конец и «Ещё раз» работают), исправит ошибки, соберёт APK и пришлёт пользователю. Занимает 5–25 минут. Имя латиницей без пробелов; если имя совпадает с уже сделанным проектом, это доработка. Для любой просьбы сделать или переделать игру используй ИГРА, кода в чат не пиши. Подробно опиши правила, управление и вид игры, дополни идеи пользователя.\n")
                 sys.append("СОБЕРИ: имя | Название — собрать из HTML-игры Android-приложение (APK) и прислать пользователю файл; сборка идёт 2–5 минут, файл придёт сам. ")
                 sys.append("Перед строкой СОБЕРИ напиши файлы игры блоками такого вида (каждый файл отдельным блоком, полностью, без сокращений и без пропусков вроде «остальное как раньше»):\n")
                 sys.append("ФАЙЛ: index.html\n```html\n(здесь код)\n```\n")
@@ -1374,10 +1456,11 @@ class TelegramBot(
                 tk, owner,
                 "Пересылай мне песни, я сохраню их на телефон.\n\n" +
                     "/status: что делаю сейчас\n/count: сколько песен на телефоне\n" +
-                    "/last: последние принятые\n/find название: найти песню\n/ping: проверка связи\n/memory: что я о тебе помню\n/forget: забыть всё, что помню\n/guests: кому разрешено писать мне\n/invite: ссылка для друга\n/task описание: поручить задачу агенту-программисту\n/accept: принять правки агента\n/test: проверить мастерскую и отправку файлов",
+                    "/last: последние принятые\n/find название: найти песню\n/ping: проверка связи\n/memory: что я о тебе помню\n/forget: забыть всё, что помню\n/guests: кому разрешено писать мне\n/invite: ссылка для друга\n/task описание: поручить задачу агенту-программисту\n/accept: принять правки агента\n/game описание: сделать игру (агент проверит её и соберёт APK)\n/test: проверить мастерскую и отправку файлов",
             )
             "/task" -> send(tk, owner, startTask(tk, owner, arg).let { if (it.startsWith("Агент взялся")) "Агент взялся за дело, отчёт придёт сам." else it })
             "/accept" -> send(tk, owner, acceptTask(arg))
+            "/game" -> send(tk, owner, startGame(tk, owner, arg).let { if (it.startsWith("Игра «")) "Взялась за игру: напишу, проверю в браузере и соберу APK, 5–25 минут. Пришлю сама." else it })
             "/test" -> { send(tk, owner, "Проверяю мастерскую и отправку файлов, пришлю по шагам."); selfTest(tk, owner) }
             "/ping" -> send(tk, owner, "На связи ✓")
             "/invite" -> {
