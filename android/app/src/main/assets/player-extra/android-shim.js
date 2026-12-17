@@ -18,6 +18,20 @@
     localStorage.setItem('phoneName', JSON.stringify(me.name || 'Телефон'));
   } catch (e) { /* откроется экран подключения */ }
 
+  // Выбор файла на телефоне: нативное окно выбора, ответ приходит в window.__picked.
+  const waits = {};
+  let pickN = 0;
+  window.__picked = (id, r) => { const f = waits[id]; delete waits[id]; if (f) f(r); };
+  function pick(kind, mimes) {
+    return new Promise((res) => {
+      const N = window.OttoNative;
+      if (!N || !N.pick) { res({ error: 'Выбор файла недоступен' }); return; }
+      const id = ++pickN;
+      waits[id] = res;
+      try { N.pick(id, kind, mimes); } catch (e) { delete waits[id]; res({ error: 'Не открылся выбор файла' }); }
+    });
+  }
+
   const post = (u, body) => fetch(u, { method: 'POST', body: JSON.stringify(body) });
 
   window.otto = {
@@ -30,7 +44,15 @@
     },
     saveLibrary: async (d) => { try { await post('/app/api/lib', d); } catch (e) { /* повторим при следующем изменении */ } return { ok: true }; },
     exists: async () => false,
-    removeFiles: async () => ({ ok: true }),
+    removeFiles: async (list) => {
+      for (const p of (list || [])) {
+        const m = /^\/app\/media\/([A-Za-z0-9._-]+)$/.exec(String(p || ''));
+        if (m) { try { await fetch('/app/api/rm?name=' + m[1]); } catch (e) { /* ничего */ } }
+      }
+      return { ok: true };
+    },
+    chooseBackground: () => pick('bg', 'image/*,video/*'),
+    chooseImage: (kind) => pick(kind === 'cover' ? 'cover' : 'skin', 'image/*'),
     getLyrics: async (q) => {
       try {
         const u = '/app/api/lyrics?' + new URLSearchParams({ title: q.title || '', artist: q.artist || '', duration: String(q.duration || 0) });
@@ -87,6 +109,7 @@
       const t = h.textContent || '';
       if (HIDE.some(x => t.indexOf(x) >= 0)) { const g = h.closest('.set-group, details, section'); if (g) g.style.display = 'none'; }
     });
+    pbgGroup();
     if (!$('#phoneRefresh') && $('#refreshBtn')) {
       const b = document.createElement('button');
       b.id = 'phoneRefresh'; b.className = 'btn'; b.textContent = 'Обновить список песен';
@@ -95,6 +118,40 @@
       const head = st.querySelector('.set-head');
       if (head) head.insertAdjacentElement('afterend', b); else st.prepend(b);
     }
+  }
+
+  // Подгонка своего фона под экран телефона.
+  const PBG_KEY = 'phoneBg';
+  let pbg = { fit: 'cover', x: 50, y: 50 };
+  try { Object.assign(pbg, JSON.parse(localStorage.getItem(PBG_KEY) || '{}')); } catch (e) { /* по умолчанию */ }
+  function pbgApply() {
+    const r = document.documentElement.style;
+    r.setProperty('--pbg-fit', pbg.fit);
+    r.setProperty('--pbg-x', pbg.x + '%');
+    r.setProperty('--pbg-y', pbg.y + '%');
+    try { localStorage.setItem(PBG_KEY, JSON.stringify(pbg)); } catch (e) { /* ничего */ }
+  }
+  pbgApply();
+  function pbgGroup() {
+    if ($('#pbgGroup')) return;
+    const st = $('#settings'); if (!st) return;
+    const g = document.createElement('div');
+    g.className = 'set-group'; g.id = 'pbgGroup';
+    g.innerHTML = '<div class="set-label">Фон: как вписать в экран</div>' +
+      '<div class="pbg-seg"><button data-f="cover">Заполнить</button><button data-f="contain">Целиком</button><button data-f="fill">Растянуть</button></div>' +
+      '<div class="set-sub"><span>Сдвиг влево–вправо</span><input type="range" id="pbgX" min="0" max="100" aria-label="Сдвиг фона по горизонтали"></div>' +
+      '<div class="set-sub"><span>Сдвиг вверх–вниз</span><input type="range" id="pbgY" min="0" max="100" aria-label="Сдвиг фона по вертикали"></div>';
+    const mark = () => g.querySelectorAll('.pbg-seg button').forEach(b => b.classList.toggle('on', b.dataset.f === pbg.fit));
+    g.querySelectorAll('.pbg-seg button').forEach(b => b.onclick = () => { pbg.fit = b.dataset.f; mark(); pbgApply(); });
+    const x = g.querySelector('#pbgX'), y = g.querySelector('#pbgY');
+    x.value = pbg.x; y.value = pbg.y;
+    x.oninput = () => { pbg.x = +x.value; pbgApply(); };
+    y.oninput = () => { pbg.y = +y.value; pbgApply(); };
+    mark();
+    let anchor = null;
+    st.querySelectorAll('.set-label').forEach(l => { if (!anchor && /^Тема/.test((l.textContent || '').trim())) anchor = l.closest('.set-group'); });
+    if (anchor) anchor.insertAdjacentElement('afterend', g);
+    else (st.querySelector('#setScroll') || st).prepend(g);
   }
   const stEl = $('#settings');
   if (stEl) { new MutationObserver(() => setTimeout(tidySettings, 50)).observe(stEl, { childList: true, subtree: true }); tidySettings(); }

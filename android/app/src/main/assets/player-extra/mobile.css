@@ -78,3 +78,27 @@ body.android input, body.android textarea { -webkit-user-select: text; user-sele
 }
 
 @media (max-width:760px){ body.android .settings{max-height:none;height:100%;overflow:hidden} }
+
+/* Свой фон: способ вписывания выбирает пользователь */
+body.android .bg-video { object-fit: var(--pbg-fit, cover) !important; object-position: var(--pbg-x, 50%) var(--pbg-y, 50%) !important; }
+.pbg-seg { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 10px; }
+.pbg-seg button { flex: 1 1 90px; min-height: 40px; padding: 8px 10px; border-radius: 12px; border: 1px solid #333; background: #141414; color: #ddd; font: inherit; font-size: 14px; }
+.pbg-seg button.on { background: #fff; color: #000; border-color: #fff; }
+
+/* Настройки на телефоне: подпись сверху, элемент на всю ширину, ничего не уходит вправо */
+html, body.android { overflow-x: hidden; max-width: 100vw; }
+body.android .settings, body.android #setScroll { overflow-x: hidden; max-width: 100%; touch-action: pan-y; }
+body.android #setScroll { padding-right: 0; margin-right: 0; }
+body.android .settings * { min-width: 0; max-width: 100%; box-sizing: border-box; }
+body.android .cust-row { flex-wrap: wrap; row-gap: 8px; }
+body.android .cust-row > span:first-child { width: 100%; flex: 1 0 100%; padding-top: 0; }
+body.android .cust-row input[type=range] { flex: 1 1 0; min-width: 120px; }
+body.android .cust-row:has(.switch) { flex-wrap: nowrap; align-items: center; }
+body.android .cust-row:has(.switch) > span:first-child { width: auto; flex: 1 1 auto; }
+body.android .cust-row:has(.switch) .switch { flex: none; }
+body.android .seg button { padding: 9px 13px; font-size: 13px; }
+body.android .set-sub span { width: 96px; }
+/* список поверх экрана непрозрачный, чтобы обложка не просвечивала */
+body.android.lib-open .lib { background: #0a0a0a; }
+body.android .set-sub { flex-wrap: wrap; }
+body.android .set-sub span { width: 100%; flex: 1 0 100%; }

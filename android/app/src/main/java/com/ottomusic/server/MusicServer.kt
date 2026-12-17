@@ -169,6 +169,7 @@ class MusicServer(
         "woff" -> "font/woff"
         "ttf" -> "font/ttf"
         "webm" -> "video/webm"
+        "gif" -> "image/gif"
         "mp4" -> "video/mp4"
         else -> "application/octet-stream"
     }
@@ -188,6 +189,7 @@ class MusicServer(
             if (!isLoopback(session)) return text(Response.Status.FORBIDDEN, "local only")
             return appApi(session, rel.removePrefix("api/"))
         }
+        if (rel.startsWith("media/")) return mediaFile(session, rel.removePrefix("media/"))
         val name = rel.ifEmpty { "index.html" }
         if (name.contains("..") || name.startsWith("/")) return text(Response.Status.NOT_FOUND, "not found")
         var bytes = readAsset(name) ?: return text(Response.Status.NOT_FOUND, "not found")
@@ -236,8 +238,47 @@ class MusicServer(
         return resp
     }
 
+    // Свои фоны и картинки пользователя (лежат в filesDir/media), с поддержкой Range для видео.
+    private fun mediaFile(session: IHTTPSession, name: String): Response {
+        if (!Regex("[A-Za-z0-9._-]+").matches(name) || name.contains("..")) return text(Response.Status.NOT_FOUND, "not found")
+        val f = java.io.File(java.io.File(context.filesDir, "media"), name)
+        if (!f.isFile) return text(Response.Status.NOT_FOUND, "not found")
+        val total = f.length()
+        val mime = mimeOf(name)
+        val range = session.headers["range"]
+        val resp: Response
+        if (range != null && range.startsWith("bytes=")) {
+            val spec = range.removePrefix("bytes=").substringBefore(",").trim()
+            val sPart = spec.substringBefore("-")
+            val ePart = spec.substringAfter("-", "")
+            val start = if (sPart.isEmpty()) (total - (ePart.toLongOrNull() ?: 0L)).coerceAtLeast(0L) else (sPart.toLongOrNull() ?: 0L)
+            val end = if (sPart.isEmpty() || ePart.isEmpty()) total - 1 else minOf(ePart.toLongOrNull() ?: (total - 1), total - 1)
+            if (start >= total || start > end) {
+                val r = text(Response.Status.RANGE_NOT_SATISFIABLE, "")
+                r.addHeader("Content-Range", "bytes */$total")
+                return r
+            }
+            val ins = FileInputStream(f)
+            ins.skip(start)
+            resp = newFixedLengthResponse(Response.Status.PARTIAL_CONTENT, mime, ins, end - start + 1)
+            resp.addHeader("Content-Range", "bytes $start-$end/$total")
+        } else {
+            resp = newFixedLengthResponse(Response.Status.OK, mime, FileInputStream(f), total)
+        }
+        resp.addHeader("Accept-Ranges", "bytes")
+        resp.addHeader("Cache-Control", "no-cache")
+        return resp
+    }
+
     private fun appApi(session: IHTTPSession, name: String): Response {
         when (name) {
+            "rm" -> {
+                val n = session.parameters["name"]?.firstOrNull().orEmpty()
+                if (Regex("[A-Za-z0-9._-]+").matches(n) && !n.contains("..")) {
+                    java.io.File(java.io.File(context.filesDir, "media"), n).delete()
+                }
+                return json("{\"ok\":true}")
+            }
             "self" -> return json(
                 JSONObject().put("host", "127.0.0.1:${ServerState.PORT}").put("key", keyProvider())
                     .put("name", android.os.Build.MODEL).toString(),

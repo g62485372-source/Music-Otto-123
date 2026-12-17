@@ -212,6 +212,24 @@ class PlayerActivity : Activity() {
             } catch (_: Exception) { /* игнорируем мусор */ }
         }
 
+        // Выбор своего файла (фон, обложка, картинка кнопки): открываем системный выбор файлов.
+        @JavascriptInterface
+        fun pick(id: Int, kind: String, mimes: String) {
+            main.post {
+                pickId = id
+                pickKind = kind
+                try {
+                    val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    val list = mimes.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    i.type = if (list.size == 1) list[0] else "*/*"
+                    if (list.size > 1) i.putExtra(Intent.EXTRA_MIME_TYPES, list.toTypedArray())
+                    startActivityForResult(i, 91)
+                } catch (e: Exception) {
+                    js("window.__picked && __picked($id, ${JSONObject().put("error", "Не открылся выбор файла").toString()})")
+                }
+            }
+        }
+
         @JavascriptInterface
         fun keepScreen(on: Boolean) {
             main.post {
@@ -219,6 +237,54 @@ class PlayerActivity : Activity() {
                 else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
         }
+    }
+
+    private var pickId = 0
+    private var pickKind = "bg"
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        super.onActivityResult(req, res, data)
+        if (req != 91) return
+        val id = pickId
+        val uri = data?.data
+        if (res != RESULT_OK || uri == null) { js("window.__picked && __picked($id, null)"); return }
+        val kind = pickKind
+        Thread {
+            val out = JSONObject()
+            try {
+                val mime = contentResolver.getType(uri).orEmpty()
+                val ext = when {
+                    mime.contains("webm") -> "webm"
+                    mime.startsWith("video/") -> "mp4"
+                    mime.contains("png") -> "png"
+                    mime.contains("webp") -> "webp"
+                    mime.contains("gif") -> "gif"
+                    else -> "jpg"
+                }
+                val isVideo = mime.startsWith("video/")
+                val dir = java.io.File(filesDir, "media").also { it.mkdirs() }
+                val name = "$kind-${System.currentTimeMillis().toString(36)}.$ext"
+                val dst = java.io.File(dir, name)
+                var total = 0L
+                contentResolver.openInputStream(uri)!!.use { ins ->
+                    dst.outputStream().use { o ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = ins.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > 400L * 1024 * 1024) throw RuntimeException("Файл больше 400 МБ")
+                            o.write(buf, 0, n)
+                        }
+                    }
+                }
+                out.put("path", "/app/media/$name").put("kind", if (isVideo) "video" else "image")
+            } catch (e: Exception) {
+                out.put("error", "Не получилось скопировать файл: " + (e.message ?: "ошибка"))
+            }
+            js("window.__picked && __picked($id, ${out})")
+        }.start()
     }
 
     // ───────── Шторка и экран блокировки ─────────
