@@ -94,6 +94,12 @@ class PlayerActivity : Activity() {
                 textZoom = 100
             }
             webViewClient = object : WebViewClient() {
+                override fun onReceivedError(v: WebView, r: WebResourceRequest, e: android.webkit.WebResourceError) {
+                    fails.add("${r.url.path} → ${e.errorCode} ${e.description}")
+                }
+                override fun onReceivedHttpError(v: WebView, r: WebResourceRequest, e: android.webkit.WebResourceResponse) {
+                    if (!r.url.path.orEmpty().contains("/art")) fails.add("${r.url.path} → HTTP ${e.statusCode}")
+                }
                 override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
                     val u = r.url.toString()
                     if (u.startsWith("http://127.0.0.1:${ServerState.PORT}/")) return false
@@ -150,7 +156,9 @@ class PlayerActivity : Activity() {
         if (ServerState.running) {
             loaded = true
             info.visibility = View.GONE
+            web.clearCache(true)
             web.loadUrl("http://127.0.0.1:${ServerState.PORT}/app/index.html")
+            main.postDelayed({ checkPage() }, 7000)
             return
         }
         waited++
@@ -159,6 +167,21 @@ class PlayerActivity : Activity() {
             return
         }
         main.postDelayed({ waitServer() }, 250)
+    }
+
+    private val fails = ArrayList<String>()
+
+    // Если через 7 секунд оформление не появилось — показываем, что именно не загрузилось.
+    private fun checkPage() {
+        if (!::web.isInitialized) return
+        web.evaluateJavascript("(function(){try{return document.styleSheets.length+'|'+getComputedStyle(document.body).display+'|'+(document.body.className||'')+'|'+(document.querySelectorAll('.row').length)}catch(e){return 'err '+e}})()") { r ->
+            val ok = r != null && r.contains("theme-")
+            if (!ok) {
+                info.visibility = View.VISIBLE
+                info.text = "Плеер не загрузился.\nОтвет страницы: $r\nСбои: " + (fails.take(6).joinToString("; ").ifEmpty { "нет" }) +
+                    "\n\nПришли мне скриншот этого экрана."
+            }
+        }
     }
 
     private fun js(code: String) {

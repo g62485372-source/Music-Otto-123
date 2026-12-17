@@ -193,11 +193,15 @@ class MusicServer(
         var bytes = readAsset(name) ?: return text(Response.Status.NOT_FOUND, "not found")
         if (name == "index.html") {
             var html = String(bytes, Charsets.UTF_8)
+            // Оформление вставляем прямо в страницу: так оно применится, даже если отдельные файлы не загрузятся.
+            val css1 = readAsset("style.css")?.toString(Charsets.UTF_8).orEmpty()
+            val css2 = readAsset("mobile.css")?.toString(Charsets.UTF_8).orEmpty()
             html = html.replace(
                 "<link rel=\"stylesheet\" href=\"style.css\">",
                 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no\">" +
-                    "<link rel=\"stylesheet\" href=\"style.css\"><link rel=\"stylesheet\" href=\"mobile.css\">",
+                    "<style>$css1</style><style>$css2</style>",
             )
+            html = html.replace(" poster=\"themes/drawing-poster.jpg\"", "")
             html = html.replace("<script src=\"app.js\"></script>", "<script src=\"android-shim.js\"></script>\n<script src=\"app.js\"></script>")
             bytes = html.toByteArray(Charsets.UTF_8)
         }
