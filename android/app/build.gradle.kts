@@ -3,7 +3,16 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Интерфейс плеера берём из windows/renderer: один код на ПК и на телефоне.
+val playerAssets = layout.buildDirectory.dir("generated/player-assets")
+val copyPlayer = tasks.register<Copy>("copyPlayer") {
+    from(file("../../windows/renderer"))
+    into(playerAssets.map { it.dir("player") })
+}
+tasks.named("preBuild") { dependsOn(copyPlayer) }
+
 android {
+    sourceSets.getByName("main").assets.srcDir(playerAssets)
     namespace = "com.ottomusic.server"
     compileSdk = 36
 
@@ -11,8 +20,8 @@ android {
         applicationId = "com.ottomusic.server"
         minSdk = 30
         targetSdk = 36
-        versionCode = 24
-        versionName = "0.10.2"
+        versionCode = 25
+        versionName = "0.11.0"
     }
 
     // Фиксированный ключ, чтобы новые сборки ставились поверх старых без удаления приложения.

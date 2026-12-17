@@ -109,6 +109,15 @@ class MainActivity : Activity() {
         root.addView(space(8))
         root.addView(count)
         root.addView(space(32))
+        val playerBtn = Button(this).apply {
+            textSize = 18f
+            text = "Открыть плеер"
+            setOnClickListener { startActivity(Intent(this@MainActivity, PlayerActivity::class.java)) }
+        }
+        root.addView(playerBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(64),
+        ))
+        root.addView(space(12))
         root.addView(button, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(56),
         ))

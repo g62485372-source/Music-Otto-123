@@ -1,0 +1,80 @@
+/* Раскладка для телефона. Подключается только в приложении на Android. */
+html.android, body.android { -webkit-tap-highlight-color: transparent; overscroll-behavior: none; touch-action: manipulation; }
+body.android { -webkit-user-select: none; user-select: none; }
+body.android input, body.android textarea { -webkit-user-select: text; user-select: text; }
+
+/* ----- вертикальный экран (телефон в руке) ----- */
+@media (max-width: 760px) {
+  body.android .app { padding: 10px 16px 14px; }
+  body.android header.top { gap: 8px; }
+  body.android .brand { display: none; }
+  body.android .top-right { gap: 6px; flex: 1; justify-content: space-between; }
+  body.android .count, body.android #connState, body.android #disconnectBtn, body.android #refreshBtn { display: none; }
+  body.android header.top .ghost { height: 40px; padding: 0 14px; }
+  body.android header.top .ghost.sq { padding: 0; }
+
+  /* поиск: значок, по нажатию раскрывается на всю шапку */
+  body.android .searchbox { width: 40px; flex: none; transition: width .15s; }
+  body.android .searchbox input { padding: 0; color: transparent; caret-color: transparent; }
+  body.android .searchbox input::placeholder { color: transparent; }
+  body.android .searchbox:focus-within, body.android .searchbox:has(input:not(:placeholder-shown)) { width: 100%; flex: 1; }
+  body.android .searchbox:focus-within input, body.android .searchbox input:not(:placeholder-shown) { padding: 0 16px 0 40px; color: inherit; caret-color: auto; }
+  body.android header.top:has(.searchbox input:focus) .top-right > :not(.searchbox),
+  body.android header.top:has(.searchbox input:not(:placeholder-shown)) .top-right > :not(.searchbox) { display: none; }
+  body.android header.top:has(.searchbox input:focus) .top-right, body.android header.top:has(.searchbox input:not(:placeholder-shown)) .top-right { flex: 1; }
+
+  /* сцена: обложка по центру, название под ней */
+  body.android .mid { position: relative; margin-top: 0; gap: 0; }
+  body.android .stage { width: 100%; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 18px; padding: 6px 0; }
+  body.android .side-art { width: min(80vw, calc(var(--cover-size, 230px) * 1.5), 46vh); height: min(80vw, calc(var(--cover-size, 230px) * 1.5), 46vh); }
+  body.android .stage-text { width: 100%; }
+  body.android .side-title { font-size: clamp(24px, calc(var(--title-size, 60px) * .55), 36px); text-align: center; -webkit-line-clamp: 2; margin-top: 8px; }
+  body.android .side-line { justify-content: center; text-align: center; }
+  body.android .kicker { font-size: 11px; }
+
+  /* список песен: поверх сцены, во всю ширину */
+  body.android.lib-open .mid { grid-template-columns: minmax(0, 1fr); }
+  body.android.lib-open .lib { display: block; position: absolute; inset: 0; width: auto; right: 0; left: 0; top: 0; bottom: 0; z-index: 6; background: rgba(8, 8, 8, .97); }
+  body.android #list { padding: 6px; }
+  body.android .row { padding-top: 9px; padding-bottom: 9px; }
+  body.android .row .more { width: 40px; height: 40px; opacity: .8; }
+
+  /* управление внизу */
+  body.android footer.bar { gap: 6px; margin-top: 6px; }
+  body.android .bar-row { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  body.android .next-up, body.android .vol { display: none; }
+  body.android .controls { width: 100%; justify-content: space-between; gap: 0; }
+  body.android button.icon { width: 42px; height: 46px; }
+  body.android button.icon.big { width: 66px; height: 66px; }
+  body.android .seek { gap: 8px; }
+  body.android .time { width: 36px; }
+  body.android input[type=range] { height: 28px; }
+  body.android #seekBar::-webkit-slider-thumb { width: 18px; height: 18px; }
+
+  /* настройки и окна: на весь экран */
+  body.android .settings { position: fixed; inset: 0; width: auto; max-width: none; border-radius: 0; padding: 14px 16px 18px; z-index: 40; }
+  body.android .settings .set-head { font-size: 18px; }
+  body.android .set-head .x { width: 44px; height: 44px; font-size: 18px; }
+  body.android .modal .modal-card { width: calc(100vw - 24px); max-width: none; max-height: calc(100vh - 40px); }
+  body.android .toast { bottom: 150px; max-width: calc(100vw - 32px); text-align: center; }
+  body.android .menu { max-width: calc(100vw - 24px); }
+
+  /* то, что работает только на ПК */
+  body.android #libGroup, body.android #webGroup, body.android #updGroup, body.android #tgGroup, body.android #winCtl { display: none !important; }
+}
+
+/* ----- телефон лёжа ----- */
+@media (max-height: 520px) and (orientation: landscape) {
+  body.android .app { padding: 6px 14px 8px; }
+  body.android .stage { flex-direction: row; gap: 22px; justify-content: flex-start; text-align: left; }
+  body.android .side-art { width: min(34vh, 160px); height: min(34vh, 160px); }
+  body.android .side-title { font-size: clamp(22px, 5vh, 34px); text-align: left; }
+  body.android .side-line { justify-content: flex-start; }
+  body.android.lib-open .lib { display: block; position: absolute; inset: 0; z-index: 6; background: rgba(8, 8, 8, .97); }
+  body.android .settings { position: fixed; inset: 0; width: auto; max-width: none; border-radius: 0; z-index: 40; }
+  body.android .bar-row { grid-template-columns: 1fr; }
+  body.android .next-up, body.android .vol { display: none; }
+  body.android .controls { justify-content: center; gap: 18px; }
+}
+
+@media (max-width:760px){ body.android .settings{max-height:none;height:100%;overflow:hidden} }

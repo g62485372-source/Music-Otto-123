@@ -1,0 +1,113 @@
+/* Мост между интерфейсом плеера (тот же, что на ПК) и приложением на телефоне.
+   Подключается перед app.js. Всё, чего нет на телефоне (окна, трей, обновления, Telegram на ПК,
+   скачивание в папку ПК), здесь намеренно не определено: модули интерфейса сами прячут такие пункты. */
+(function () {
+  'use strict';
+  document.documentElement.classList.add('android');
+  document.body.classList.add('android');
+
+  // Свой адрес и код: плеер открыт на самом телефоне, подключаемся без ввода.
+  try {
+    const x = new XMLHttpRequest();
+    x.open('GET', '/app/api/self', false);
+    x.send();
+    const me = JSON.parse(x.responseText);
+    localStorage.setItem('host', JSON.stringify(me.host));
+    localStorage.setItem('key', JSON.stringify(me.key));
+    localStorage.setItem('auto', 'true');
+    localStorage.setItem('phoneName', JSON.stringify(me.name || 'Телефон'));
+  } catch (e) { /* откроется экран подключения */ }
+
+  const post = (u, body) => fetch(u, { method: 'POST', body: JSON.stringify(body) });
+
+  window.otto = {
+    onPhoneUp() {}, onPhoneDown() {}, onProgress() {}, onKeyAction() {},
+    loadLibrary: async () => {
+      try {
+        const r = await fetch('/app/api/lib', { cache: 'no-store' });
+        return { dir: 'Телефон', data: r.ok ? await r.json() : null };
+      } catch (e) { return { dir: 'Телефон', data: null }; }
+    },
+    saveLibrary: async (d) => { try { await post('/app/api/lib', d); } catch (e) { /* повторим при следующем изменении */ } return { ok: true }; },
+    exists: async () => false,
+    removeFiles: async () => ({ ok: true }),
+    getLyrics: async (q) => {
+      try {
+        const u = '/app/api/lyrics?' + new URLSearchParams({ title: q.title || '', artist: q.artist || '', duration: String(q.duration || 0) });
+        return await (await fetch(u)).json();
+      } catch (e) { return { error: 'Нет связи с сервисом текстов' }; }
+    },
+    localUrl: (f) => f,
+    setZoom: (f) => { document.documentElement.style.setProperty('--ui-zoom', String(f)); document.body.style.zoom = f === 1 ? '' : String(f); },
+  };
+
+  // ---------- связь с оболочкой приложения: шторка, экран блокировки, кнопки наушников ----------
+  const N = window.OttoNative;
+  const au = document.getElementById('audio');
+  const $ = (s) => document.querySelector(s);
+  let lastSent = '';
+  function push() {
+    if (!N || !au) return;
+    const title = ($('#sideTitle') || {}).textContent || '';
+    if (!title || title === 'Music Otto') return;
+    const cov = $('#sideCover');
+    const art = cov && cov.getAttribute('src') && /^http:\/\/127\.0\.0\.1/.test(cov.src) ? cov.src : '';
+    const msg = JSON.stringify({
+      title, artist: ($('#sideArtist') || {}).textContent || '', playing: !au.paused && !au.ended,
+      pos: Math.round((au.currentTime || 0) * 1000), dur: Math.round((isFinite(au.duration) ? au.duration : 0) * 1000), art,
+    });
+    if (msg === lastSent) return;
+    lastSent = msg;
+    try { N.now(msg); } catch (e) { /* ignore */ }
+  }
+  if (au) for (const ev of ['play', 'pause', 'loadedmetadata', 'seeked', 'ended', 'emptied']) au.addEventListener(ev, () => setTimeout(push, 60));
+  const tEl = $('#sideTitle');
+  if (tEl) new MutationObserver(() => setTimeout(push, 120)).observe(tEl, { childList: true, characterData: true, subtree: true });
+  setInterval(() => { lastSent = ''; if (au && !au.paused) push(); }, 15000);
+
+  window.__nativeCmd = (c, v) => {
+    if (c === 'toggle') $('#playBtn').click();
+    else if (c === 'play') { if (au.paused) $('#playBtn').click(); }
+    else if (c === 'pause') { if (!au.paused) $('#playBtn').click(); }
+    else if (c === 'next') $('#nextBtn').click();
+    else if (c === 'prev') $('#prevBtn').click();
+    else if (c === 'seek') { au.currentTime = (v || 0) / 1000; }
+  };
+
+
+  // Настройки: прячем настольные группы, добавляем «Обновить список».
+  const HIDE = ['Telegram', 'Режим окна', 'Окно и поведение', 'Горячие клавиши', 'Обновления'];
+  function tidySettings() {
+    const st = $('#settings'); if (!st) return;
+    st.querySelectorAll('.set-label').forEach(l => {
+      const t = (l.textContent || '');
+      if (/трей|Крестик/i.test(t)) { const r = l.closest('.set-row, .row, label, div'); if (r) r.style.display = 'none'; }
+    });
+    st.querySelectorAll('.set-label, summary, h3').forEach(h => {
+      const t = h.textContent || '';
+      if (HIDE.some(x => t.indexOf(x) >= 0)) { const g = h.closest('.set-group, details, section'); if (g) g.style.display = 'none'; }
+    });
+    if (!$('#phoneRefresh') && $('#refreshBtn')) {
+      const b = document.createElement('button');
+      b.id = 'phoneRefresh'; b.className = 'btn'; b.textContent = 'Обновить список песен';
+      b.style.cssText = 'margin:10px 0;width:100%;padding:12px;border-radius:12px;background:#1a1a1a;color:#fff;border:1px solid #333;font-size:15px';
+      b.onclick = () => $('#refreshBtn').click();
+      const head = st.querySelector('.set-head');
+      if (head) head.insertAdjacentElement('afterend', b); else st.prepend(b);
+    }
+  }
+  const stEl = $('#settings');
+  if (stEl) { new MutationObserver(() => setTimeout(tidySettings, 50)).observe(stEl, { childList: true, subtree: true }); tidySettings(); }
+
+  // Кнопка «назад»: сначала закрываем открытые панели, и только потом сворачиваем приложение.
+  window.__back = () => {
+    const st = $('#settings');
+    if (st && !st.classList.contains('hidden')) { $('#settingsClose').click(); return true; }
+    for (const id of ['#hiddenDlg', '#plDlg', '#statsDlg', '#dupDlg']) {
+      const d = $(id);
+      if (d && !d.classList.contains('hidden')) { const b = d.querySelector('.x, [id$=Close]'); if (b) { b.click(); return true; } d.classList.add('hidden'); return true; }
+    }
+    if (document.body.classList.contains('lib-open') && window.innerWidth <= 760) { $('#libBtn').click(); return true; }
+    return false;
+  };
+})();
