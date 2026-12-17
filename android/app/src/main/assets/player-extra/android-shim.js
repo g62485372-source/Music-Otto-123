@@ -1,6 +1,35 @@
 /* Мост между интерфейсом плеера (тот же, что на ПК) и приложением на телефоне.
+
    Подключается перед app.js. Всё, чего нет на телефоне (окна, трей, обновления, Telegram на ПК,
    скачивание в папку ПК), здесь намеренно не определено: модули интерфейса сами прячут такие пункты. */
+
+  // Звук без хрипов в фоне: большие буферы и, пока приложение свёрнуто, обход эквалайзера и анализатора (если эквалайзер ровный).
+  (function () {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const rec = { ctx: null, src: null, biq: [] };
+    const Wrapped = function (opts) { const c = new AC(Object.assign({ latencyHint: 'playback' }, opts || {})); rec.ctx = c; return c; };
+    Wrapped.prototype = AC.prototype;
+    window.AudioContext = Wrapped;
+    const pm = AC.prototype;
+    const mes = pm.createMediaElementSource;
+    pm.createMediaElementSource = function (el) { const n = mes.call(this, el); rec.src = n; return n; };
+    const cb = pm.createBiquadFilter;
+    pm.createBiquadFilter = function () { const n = cb.call(this); rec.biq.push(n); return n; };
+    let bypassed = false;
+    window.__bg = (hidden) => {
+      try {
+        if (!rec.src || !rec.ctx || !rec.biq.length) return;
+        if (hidden && !bypassed) {
+          if (rec.biq.some(b => Math.abs(b.gain.value) > 0.05)) return; // эквалайзер включён — не трогаем
+          rec.src.disconnect(); rec.src.connect(rec.ctx.destination); bypassed = true;
+        } else if (!hidden && bypassed) {
+          rec.src.disconnect(); rec.src.connect(rec.biq[0]); bypassed = false;
+        }
+      } catch (e) { /* оставляем как есть */ }
+    };
+  })();
+
 (function () {
   'use strict';
   document.documentElement.classList.add('android');

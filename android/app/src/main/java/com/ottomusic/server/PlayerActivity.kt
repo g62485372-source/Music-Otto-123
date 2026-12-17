@@ -164,6 +164,7 @@ class PlayerActivity : Activity() {
             loaded = true
             info.visibility = View.GONE
             web.clearCache(true)
+            web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
             web.loadUrl("http://127.0.0.1:${ServerState.PORT}/app/index.html")
             main.postDelayed({ checkPage() }, 7000)
             return
@@ -391,6 +392,16 @@ class PlayerActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        js("window.__bg && __bg(true)")
+    }
+
+    override fun onStart() {
+        super.onStart()
+        js("window.__bg && __bg(false)")
     }
 
     override fun onDestroy() {
