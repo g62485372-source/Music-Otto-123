@@ -107,7 +107,14 @@ class PlayerActivity : Activity() {
                     return true
                 }
             }
-            webChromeClient = WebChromeClient()
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(m: android.webkit.ConsoleMessage): Boolean {
+                    if (m.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
+                        fails.add("JS: ${m.message()} (${m.sourceId().substringAfterLast('/')}:${m.lineNumber()})")
+                    }
+                    return true
+                }
+            }
             addJavascriptInterface(Bridge(), "OttoNative")
         }
         info = TextView(this).apply {
@@ -174,13 +181,13 @@ class PlayerActivity : Activity() {
     // Если через 7 секунд оформление не появилось — показываем, что именно не загрузилось.
     private fun checkPage() {
         if (!::web.isInitialized) return
-        web.evaluateJavascript("(function(){try{return document.styleSheets.length+'|'+getComputedStyle(document.body).display+'|'+(document.body.className||'')+'|'+(document.querySelectorAll('.row').length)}catch(e){return 'err '+e}})()") { r ->
-            val ok = r != null && r.contains("theme-")
-            if (!ok) {
-                info.visibility = View.VISIBLE
-                info.text = "Плеер не загрузился.\nОтвет страницы: $r\nСбои: " + (fails.take(6).joinToString("; ").ifEmpty { "нет" }) +
-                    "\n\nПришли мне скриншот этого экрана."
-            }
+        web.evaluateJavascript("(function(){try{var r=document.querySelector('#libList,.rows,.list');return document.styleSheets.length+'|'+getComputedStyle(document.body).display+'|'+(document.body.className||'')+'|rows='+document.querySelectorAll('.row').length+'|'+innerWidth+'x'+innerHeight}catch(e){return 'err '+e}})()") { r ->
+            // Всегда показываем короткую строку состояния: по ней видно, где ломается.
+            info.visibility = View.VISIBLE
+            info.gravity = android.view.Gravity.BOTTOM
+            info.setBackgroundColor(Color.parseColor("#cc000000"))
+            info.text = "v0.11.2 · страница: $r\nСбои: " + (fails.take(8).joinToString("; ").ifEmpty { "нет" }) + "\n(нажми, чтобы скрыть)"
+            info.setOnClickListener { info.visibility = View.GONE }
         }
     }
 
