@@ -139,6 +139,7 @@
       if (HIDE.some(x => t.indexOf(x) >= 0)) { const g = h.closest('.set-group, details, section'); if (g) g.style.display = 'none'; }
     });
     pbgGroup();
+    scGroup();
     if (!$('#phoneRefresh') && $('#refreshBtn')) {
       const b = document.createElement('button');
       b.id = 'phoneRefresh'; b.className = 'btn'; b.textContent = 'Обновить список песен';
@@ -181,6 +182,34 @@
     st.querySelectorAll('.set-label').forEach(l => { if (!anchor && /^Тема/.test((l.textContent || '').trim())) anchor = l.closest('.set-group'); });
     if (anchor) anchor.insertAdjacentElement('afterend', g);
     else (st.querySelector('#setScroll') || st).prepend(g);
+  }
+
+  // Скачивание из SoundCloud по ссылке.
+  window.__scStatus = (t, done) => {
+    const el = $('#scStatus'); if (el) el.textContent = t;
+    const b = $('#scGo'); if (b) b.disabled = !done && !!b.dataset.busy;
+    if (done) { if (b) { b.disabled = false; delete b.dataset.busy; } if (!/^Не получилось|^Вставь/.test(t)) { const r = $('#refreshBtn'); if (r) setTimeout(() => r.click(), 1500); } }
+  };
+  function scGroup() {
+    if ($('#scGroup')) return;
+    const st = $('#settings'); if (!st) return;
+    const g = document.createElement('div');
+    g.className = 'set-group'; g.id = 'scGroup';
+    g.innerHTML = '<div class="set-label">Скачать из SoundCloud</div>' +
+      '<input id="scUrl" type="url" placeholder="Вставь ссылку на песню или плейлист" style="width:100%;padding:12px;border-radius:12px;border:1px solid #333;background:#0a0a0a;color:#fff;font-size:15px;margin:8px 0">' +
+      '<button id="scGo" class="btn" style="width:100%;padding:12px;border-radius:12px;background:#1a1a1a;color:#fff;border:1px solid #333;font-size:15px">Скачать</button>' +
+      '<div id="scStatus" class="set-sub" style="margin-top:8px"></div>' +
+      '<div class="set-sub" style="opacity:.6">Только для личного прослушивания. Закрытые песни и отрывки не скачиваются.</div>';
+    g.querySelector('#scGo').onclick = () => {
+      const v = g.querySelector('#scUrl').value.trim();
+      const N = window.OttoNative;
+      if (!N || !N.scDownload) { g.querySelector('#scStatus').textContent = 'Недоступно'; return; }
+      g.querySelector('#scGo').dataset.busy = '1'; g.querySelector('#scGo').disabled = true;
+      g.querySelector('#scStatus').textContent = 'Начинаю…';
+      N.scDownload(v);
+    };
+    const anchor = $('#pbgGroup');
+    if (anchor) anchor.insertAdjacentElement('afterend', g); else (st.querySelector('#setScroll') || st).prepend(g);
   }
   const stEl = $('#settings');
   if (stEl) { new MutationObserver(() => setTimeout(tidySettings, 50)).observe(stEl, { childList: true, subtree: true }); tidySettings(); }

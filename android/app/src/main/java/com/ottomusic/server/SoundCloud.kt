@@ -1,0 +1,194 @@
+package com.ottomusic.server
+
+import android.content.ContentValues
+import android.content.Context
+import android.provider.MediaStore
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+/**
+ * Скачивание песен из SoundCloud по ссылке — только для личного прослушивания.
+ * Берём тот же поток, что играет сайт. Закрытые и «только отрывок» песни пропускаем.
+ */
+object SoundCloud {
+    private const val FOLDER = "Music/SoundCloud Otto"
+    private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+    private var cid: String? = null
+
+    fun findLink(text: String): String? =
+        Regex("""https?://(?:www\.|m\.|on\.)?soundcloud\.com/\S+""").find(text)?.value?.trimEnd('.', ',', ')', '>')
+
+    private fun open(url: String): HttpURLConnection {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 20000
+        c.readTimeout = 60000
+        c.instanceFollowRedirects = true
+        c.setRequestProperty("User-Agent", UA)
+        c.setRequestProperty("Accept-Language", "en-US,en;q=0.8")
+        return c
+    }
+
+    private fun getBytes(url: String): ByteArray {
+        val c = open(url)
+        try {
+            val code = c.responseCode
+            if (code !in 200..299) throw IOException("HTTP $code")
+            return c.inputStream.use { it.readBytes() }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun getText(url: String) = String(getBytes(url), Charsets.UTF_8)
+
+    private fun clientId(force: Boolean = false): String {
+        if (!force) cid?.let { return it }
+        val page = getText("https://soundcloud.com/")
+        val scripts = Regex("""src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)"""").findAll(page).map { it.groupValues[1] }.toList()
+        for (s in scripts.reversed()) {
+            val js = try { getText(s) } catch (_: Exception) { continue }
+            val m = Regex("""client_id\s*[:=]\s*"([A-Za-z0-9]{32})"""").find(js)
+            if (m != null) { cid = m.groupValues[1]; return m.groupValues[1] }
+        }
+        throw IOException("не нашёл ключ SoundCloud (сайт изменился или закрыт)")
+    }
+
+    private fun api(path: String): JSONObject {
+        for (attempt in 0..1) {
+            val id = clientId(attempt == 1)
+            val sep = if (path.contains("?")) "&" else "?"
+            try {
+                return JSONObject(getText("$path${sep}client_id=$id"))
+            } catch (e: IOException) {
+                if (attempt == 1 || e.message?.contains("40") != true) throw e
+            }
+        }
+        throw IOException("SoundCloud не отвечает")
+    }
+
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
+    /** Возвращает названия сохранённых песен. say — короткие сообщения о ходе работы. */
+    fun download(ctx: Context, link: String, say: (String) -> Unit): List<String> {
+        var url = link
+        if (url.contains("//on.soundcloud.com")) {
+            val c = open(url)
+            try { c.responseCode; url = c.url.toString() } finally { c.disconnect() }
+        }
+        say("Ищу на SoundCloud…")
+        val root = api("https://api-v2.soundcloud.com/resolve?url=${enc(url)}")
+        val tracks = ArrayList<JSONObject>()
+        when (root.optString("kind")) {
+            "track" -> tracks.add(root)
+            "playlist" -> {
+                val arr = root.optJSONArray("tracks") ?: JSONArray()
+                val missing = ArrayList<Long>()
+                for (i in 0 until minOf(arr.length(), 60)) {
+                    val t = arr.getJSONObject(i)
+                    if (t.has("media")) tracks.add(t) else missing.add(t.optLong("id"))
+                }
+                var i = 0
+                while (i < missing.size) {
+                    val part = missing.subList(i, minOf(i + 30, missing.size)).joinToString(",")
+                    val res = JSONArray(getText("https://api-v2.soundcloud.com/tracks?ids=$part&client_id=${clientId()}"))
+                    for (k in 0 until res.length()) tracks.add(res.getJSONObject(k))
+                    i += 30
+                }
+            }
+            else -> throw IOException("это не песня и не плейлист")
+        }
+        val saved = ArrayList<String>()
+        var skipped = 0
+        for ((n, t) in tracks.withIndex()) {
+            val title = t.optString("title", "Без названия")
+            say("Скачиваю ${n + 1} из ${tracks.size}: $title")
+            try {
+                if (saveTrack(ctx, t)) saved.add(title)
+            } catch (e: Exception) {
+                skipped++
+            }
+        }
+        if (saved.isEmpty() && skipped > 0) throw IOException("не получилось скачать (песня закрыта или только отрывок)")
+        return saved
+    }
+
+    private fun saveTrack(ctx: Context, t: JSONObject): Boolean {
+        val policy = t.optString("policy")
+        if (policy == "BLOCK" || policy == "SNIP") return false
+        val title = t.optString("title", "Без названия")
+        val artist = t.optJSONObject("publisher_metadata")?.optString("artist").orEmpty()
+            .ifEmpty { t.optJSONObject("user")?.optString("username").orEmpty() }
+        val auth = t.optString("track_authorization")
+        val trans = t.optJSONObject("media")?.optJSONArray("transcodings") ?: return false
+        var pick: JSONObject? = null
+        for (pass in 0..1) {
+            for (i in 0 until trans.length()) {
+                val x = trans.getJSONObject(i)
+                val mime = x.optJSONObject("format")?.optString("mime_type").orEmpty()
+                val proto = x.optJSONObject("format")?.optString("protocol").orEmpty()
+                if (!mime.startsWith("audio/mpeg")) continue
+                if ((pass == 0 && proto == "progressive") || (pass == 1 && proto == "hls")) { pick = x; break }
+            }
+            if (pick != null) break
+        }
+        val tr = pick ?: return false
+        val progressive = tr.optJSONObject("format")?.optString("protocol") == "progressive"
+
+        val clean = (if (artist.isNotEmpty()) "$artist - $title" else title)
+            .replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), "_").take(120)
+        val display = "$clean.mp3"
+        if (exists(ctx, display)) return true
+
+        val u = JSONObject(getText("${tr.getString("url")}?client_id=${clientId()}&track_authorization=${enc(auth)}")).getString("url")
+
+        val resolver = ctx.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Audio.Media.DISPLAY_NAME, display)
+            put(MediaStore.Audio.Media.MIME_TYPE, "audio/mpeg")
+            put(MediaStore.Audio.Media.RELATIVE_PATH, FOLDER)
+            put(MediaStore.Audio.Media.TITLE, title)
+            if (artist.isNotEmpty()) put(MediaStore.Audio.Media.ARTIST, artist)
+            put(MediaStore.Audio.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+            ?: throw IOException("нет места для файла")
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                if (progressive) {
+                    val c = open(u)
+                    try {
+                        if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
+                        c.inputStream.use { it.copyTo(out) }
+                    } finally { c.disconnect() }
+                } else {
+                    val base = u.substringBeforeLast('/') + "/"
+                    for (line in getText(u).lines()) {
+                        val l = line.trim()
+                        if (l.isEmpty() || l.startsWith("#")) continue
+                        out.write(getBytes(if (l.startsWith("http")) l else base + l))
+                    }
+                }
+            } ?: throw IOException("не открыть файл")
+            resolver.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            try { resolver.delete(uri, null, null) } catch (_: Exception) { }
+            throw e
+        }
+        return true
+    }
+
+    private fun exists(ctx: Context, display: String): Boolean {
+        ctx.contentResolver.query(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.Audio.Media._ID),
+            "${MediaStore.Audio.Media.DISPLAY_NAME} = ? AND ${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?",
+            arrayOf(display, "$FOLDER%"), null,
+        )?.use { return it.moveToFirst() }
+        return false
+    }
+}

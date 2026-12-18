@@ -231,6 +231,21 @@ class PlayerActivity : Activity() {
             }
         }
 
+        // Скачивание из SoundCloud по ссылке (интернет идёт через телефон, VPN работает).
+        @JavascriptInterface
+        fun scDownload(link: String) {
+            Thread {
+                fun say(t: String) { js("window.__scStatus && __scStatus(${JSONObject.quote(t)}, false)") }
+                try {
+                    val url = SoundCloud.findLink(link) ?: throw RuntimeException("Вставь ссылку на SoundCloud")
+                    val names = SoundCloud.download(applicationContext, url) { say(it) }
+                    js("window.__scStatus && __scStatus(${JSONObject.quote(if (names.size == 1) "Готово: " + names[0] else "Готово, песен: " + names.size)}, true)")
+                } catch (e: Exception) {
+                    js("window.__scStatus && __scStatus(${JSONObject.quote("Не получилось: " + (e.message ?: "ошибка"))}, true)")
+                }
+            }.start()
+        }
+
         @JavascriptInterface
         fun keepScreen(on: Boolean) {
             main.post {

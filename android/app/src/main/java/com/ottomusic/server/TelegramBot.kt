@@ -1068,6 +1068,20 @@ class TelegramBot(
 
     private fun chat(tk: String, owner: Long, text: String, synthetic: Boolean = false, image: String? = null, silent: Boolean = false) {
         if (!synthetic) fixTries.clear()
+        val scLink = if (!synthetic && image == null) SoundCloud.findLink(text) else null
+        if (scLink != null) {
+            Thread {
+                try {
+                    send(tk, owner, "Качаю из SoundCloud (только для личного прослушивания)…")
+                    val names = SoundCloud.download(context, scLink) { }
+                    onSaved()
+                    send(tk, owner, if (names.size == 1) "Готово: ${names[0]}. Через минуту будет в плеере." else "Готово, песен: ${names.size}. Через минуту будут в плеере.")
+                } catch (e: Exception) {
+                    send(tk, owner, "Не получилось скачать: ${e.message}")
+                }
+            }.start()
+            return
+        }
         chatLock.lock()
         try { chatLocked(tk, owner, text, image, silent) } finally { chatLock.unlock() }
     }
