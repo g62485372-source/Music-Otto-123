@@ -198,8 +198,7 @@
     g.innerHTML = '<div class="set-label">Скачать из SoundCloud</div>' +
       '<input id="scUrl" type="url" placeholder="Вставь ссылку на песню или плейлист" style="width:100%;padding:12px;border-radius:12px;border:1px solid #333;background:#0a0a0a;color:#fff;font-size:15px;margin:8px 0">' +
       '<button id="scGo" class="btn" style="width:100%;padding:12px;border-radius:12px;background:#1a1a1a;color:#fff;border:1px solid #333;font-size:15px">Скачать</button>' +
-      '<div id="scStatus" class="set-sub" style="margin-top:8px"></div>' +
-      '<div class="set-sub" style="opacity:.6">Только для личного прослушивания. Закрытые песни и отрывки не скачиваются.</div>';
+      '<div id="scStatus" class="set-sub" style="margin-top:8px"></div>';
     g.querySelector('#scGo').onclick = () => {
       const v = g.querySelector('#scUrl').value.trim();
       const N = window.OttoNative;

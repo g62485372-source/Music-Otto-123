@@ -17,7 +17,7 @@ import java.net.URLEncoder
  */
 object SoundCloud {
     private const val FOLDER = "Music/SoundCloud Otto"
-    private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+    private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     private var cid: String? = null
 
     fun findLink(text: String): String? =
@@ -46,16 +46,21 @@ object SoundCloud {
 
     private fun getText(url: String) = String(getBytes(url), Charsets.UTF_8)
 
+    private val idRe = Regex("""client_id["']?\s*[:=]\s*["']([0-9a-zA-Z]{32})["']""")
+
     private fun clientId(force: Boolean = false): String {
         if (!force) cid?.let { return it }
         val page = getText("https://soundcloud.com/")
-        val scripts = Regex("""src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)"""").findAll(page).map { it.groupValues[1] }.toList()
-        for (s in scripts.reversed()) {
-            val js = try { getText(s) } catch (_: Exception) { continue }
-            val m = Regex("""client_id\s*[:=]\s*"([A-Za-z0-9]{32})"""").find(js)
+        idRe.find(page)?.let { cid = it.groupValues[1]; return it.groupValues[1] }
+        val scripts = Regex("""<script[^>]+src="([^"]+)"""").findAll(page).map { it.groupValues[1] }.toList()
+        var failed = 0
+        for (src in scripts.reversed()) {
+            val full = if (src.startsWith("//")) "https:$src" else if (src.startsWith("/")) "https://soundcloud.com$src" else src
+            val js = try { getText(full) } catch (_: Exception) { failed++; continue }
+            val m = idRe.find(js)
             if (m != null) { cid = m.groupValues[1]; return m.groupValues[1] }
         }
-        throw IOException("не нашёл ключ SoundCloud (сайт изменился или закрыт)")
+        throw IOException("не нашёл ключ SoundCloud (страница ${page.length} зн., файлов ${scripts.size}, не открылось $failed)")
     }
 
     private fun api(path: String): JSONObject {

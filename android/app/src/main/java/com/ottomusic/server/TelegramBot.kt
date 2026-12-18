@@ -1072,7 +1072,7 @@ class TelegramBot(
         if (scLink != null) {
             Thread {
                 try {
-                    send(tk, owner, "Качаю из SoundCloud (только для личного прослушивания)…")
+                    send(tk, owner, "Качаю из SoundCloud…")
                     val names = SoundCloud.download(context, scLink) { }
                     onSaved()
                     send(tk, owner, if (names.size == 1) "Готово: ${names[0]}. Через минуту будет в плеере." else "Готово, песен: ${names.size}. Через минуту будут в плеере.")
