@@ -153,19 +153,17 @@ object SoundCloud {
             .ifEmpty { t.optJSONObject("user")?.optString("username").orEmpty() }
         val auth = t.optString("track_authorization")
         val trans = t.optJSONObject("media")?.optJSONArray("transcodings") ?: return "нет файла"
-        var pick: JSONObject? = null
+        val cands = ArrayList<JSONObject>()
         for (pass in 0..1) {
             for (i in 0 until trans.length()) {
                 val x = trans.getJSONObject(i)
                 val mime = x.optJSONObject("format")?.optString("mime_type").orEmpty()
                 val proto = x.optJSONObject("format")?.optString("protocol").orEmpty()
                 if (!mime.startsWith("audio/mpeg")) continue
-                if ((pass == 0 && proto == "progressive") || (pass == 1 && proto == "hls")) { pick = x; break }
+                if ((pass == 0 && proto == "progressive") || (pass == 1 && proto == "hls")) cands.add(x)
             }
-            if (pick != null) break
         }
-        val tr = pick ?: return "нет mp3-потока"
-        val progressive = tr.optJSONObject("format")?.optString("protocol") == "progressive"
+        if (cands.isEmpty()) return "нет mp3-потока"
 
         val clean = (if (artist.isNotEmpty()) "$artist - $title" else title)
             .replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), "_").take(120)
@@ -187,52 +185,61 @@ object SoundCloud {
             return null
         }
 
-        var u = ""
-        for (attempt in 0..1) {
+        var lastErr = "нет потока"
+        for (tr in cands) {
+            val progressive = tr.optJSONObject("format")?.optString("protocol") == "progressive"
+            var u = ""
             try {
-                u = JSONObject(getText("${tr.getString("url")}?client_id=${clientId(attempt == 1)}&track_authorization=${enc(auth)}")).getString("url")
-                break
-            } catch (e: Exception) {
-                if (attempt == 1) throw e
-            }
-        }
-
-        val resolver = ctx.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.Audio.Media.DISPLAY_NAME, display)
-            put(MediaStore.Audio.Media.MIME_TYPE, "audio/mpeg")
-            put(MediaStore.Audio.Media.RELATIVE_PATH, FOLDER)
-            put(MediaStore.Audio.Media.TITLE, title)
-            if (artist.isNotEmpty()) put(MediaStore.Audio.Media.ARTIST, artist)
-            put(MediaStore.Audio.Media.IS_MUSIC, 1)
-            if (durMs > 0) put(MediaStore.Audio.Media.DURATION, durMs)
-            put(MediaStore.Audio.Media.IS_PENDING, 1)
-        }
-        val uri = resolver.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
-            ?: throw IOException("нет места для файла")
-        try {
-            resolver.openOutputStream(uri)?.use { out ->
-                if (progressive) {
-                    val c = open(u)
+                for (attempt in 0..1) {
                     try {
-                        if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
-                        c.inputStream.use { it.copyTo(out) }
-                    } finally { c.disconnect() }
-                } else {
-                    val base = u.substringBeforeLast('/') + "/"
-                    for (line in getText(u).lines()) {
-                        val l = line.trim()
-                        if (l.isEmpty() || l.startsWith("#")) continue
-                        out.write(getBytes(if (l.startsWith("http")) l else base + l))
+                        u = JSONObject(getText("${tr.getString("url")}?client_id=${clientId(attempt == 1)}&track_authorization=${enc(auth)}")).getString("url")
+                        break
+                    } catch (e: Exception) {
+                        if (attempt == 1) throw e
                     }
                 }
-            } ?: throw IOException("не открыть файл")
-            resolver.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null)
-        } catch (e: Exception) {
-            try { resolver.delete(uri, null, null) } catch (_: Exception) { }
-            throw e
+            } catch (e: Exception) {
+                lastErr = "ссылка на файл: ${e.message}"
+                continue
+            }
+            val resolver = ctx.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, display)
+                put(MediaStore.Audio.Media.MIME_TYPE, "audio/mpeg")
+                put(MediaStore.Audio.Media.RELATIVE_PATH, FOLDER)
+                put(MediaStore.Audio.Media.TITLE, title)
+                if (artist.isNotEmpty()) put(MediaStore.Audio.Media.ARTIST, artist)
+                put(MediaStore.Audio.Media.IS_MUSIC, 1)
+                if (durMs > 0) put(MediaStore.Audio.Media.DURATION, durMs)
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+                ?: throw IOException("нет места для файла")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    if (progressive) {
+                        val c = open(u)
+                        try {
+                            if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
+                            c.inputStream.use { it.copyTo(out) }
+                        } finally { c.disconnect() }
+                    } else {
+                        val base = u.substringBeforeLast('/') + "/"
+                        for (line in getText(u).lines()) {
+                            val l = line.trim()
+                            if (l.isEmpty() || l.startsWith("#")) continue
+                            out.write(getBytes(if (l.startsWith("http")) l else base + l))
+                        }
+                    }
+                } ?: throw IOException("не открыть файл")
+                resolver.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null)
+                return null
+            } catch (e: Exception) {
+                try { resolver.delete(uri, null, null) } catch (_: Exception) { }
+                lastErr = "загрузка (${if (progressive) "mp3" else "hls"}): ${e.message}"
+            }
         }
-        return null
+        throw IOException(lastErr)
     }
 
     private fun existingId(ctx: Context, display: String): Long? {
