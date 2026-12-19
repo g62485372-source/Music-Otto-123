@@ -146,17 +146,43 @@
   const dups = mkDlg('dupDlg', 'Дубликаты');
   const mb = (n) => (n ? (n / 1048576).toFixed(1) + ' МБ' : '');
   const mmss = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor((ms % 60000) / 1000)).padStart(2, '0')}`;
+  // Группы, про которые пользователь сказал «оставить обе».
+  const ignKey = 'ottoDupIgnore';
+  const ign = () => { try { return JSON.parse(localStorage.getItem(ignKey) || '{}'); } catch { return {}; } };
+  const sig = (g) => g.map((r) => r.key).sort().join('#');
   function drawDups() {
-    const gs = findDups();
-    if (!gs.length) { dups.body.innerHTML = '<div class="note">Дубликатов не нашёл. Все песни разные.</div>'; return; }
+    const ig = ign();
+    const gs = findDups().filter((g) => !ig[sig(g)]);
+    if (!gs.length) { dups.body.innerHTML = '<div class="note">Дубликатов не нашёл. Все песни разные.</div><div class="dlg-foot"><button id="dupClose" class="ghost">Закрыть</button></div>'; dups.body.querySelector('#dupClose').onclick = dups.close; return; }
     const extra = gs.reduce((a, g) => a + g.length - 1, 0);
-    dups.body.innerHTML = `<div class="note">Нашёл ${gs.length} групп, лишних песен: ${extra}. Первая в каждой группе остаётся (лучше, если она скачана на ПК). Лишние скрываются, а не удаляются: вернуть можно в «Скрытые и удалённые».</div>
-      <div class="dlg-foot"><button id="dupAll" class="ghost">Скрыть все лишние (${extra})</button></div>` +
-      gs.map((g, gi) => `<div class="dup-g" data-g="${gi}">${g.map((r, i) => `<div class="dup-r ${i ? 'extra' : 'keep'}"><div>${e2(r.title)}<small>${e2(r.artist || '—')} · ${mmss(r.duration)} · ${r.local ? 'на ПК' : 'на телефоне'} ${mb(r.size)}</small></div><em>${i ? 'лишняя' : 'оставить'}</em></div>`).join('')}<button class="ghost dup-hide">Скрыть лишние (${g.length - 1})</button></div>`).join('');
+    dups.body.innerHTML = `<div class="note">Нашёл групп одинаковых песен: ${gs.length}, лишних: ${extra}. В каждой группе остаётся первая (лучше та, что на ПК). С лишними можно сделать три вещи: <b>скрыть</b> (вернуть можно в «Скрытые и удалённые»), <b>удалить</b> (файл на ПК стирается; на телефоне песня остаётся, но в списке её не будет) или <b>оставить</b> обе.</div>
+      <div class="dlg-foot"><button id="dupAllHide" class="ghost">Скрыть все лишние (${extra})</button><button id="dupAllDel" class="ghost">Удалить все лишние (${extra})</button><button id="dupClose" class="ghost">Закрыть</button></div>` +
+      gs.map((g, gi) => `<div class="dup-g" data-g="${gi}">${g.map((r, i) => `<div class="dup-r ${i ? 'extra' : 'keep'}"><div>${e2(r.title)}<small>${e2(r.artist || '—')} · ${mmss(r.duration)} · ${r.local ? 'на ПК' : 'на телефоне'} ${mb(r.size)}</small></div><em>${i ? 'лишняя' : 'оставить'}</em></div>`).join('')}<div class="dlg-foot"><button class="ghost dup-hide">Скрыть лишние (${g.length - 1})</button><button class="ghost dup-del">Удалить лишние</button><button class="ghost dup-keep">Оставить обе</button></div></div>`).join('');
     const hide = (g) => g.slice(1).forEach((r) => hideTrack(r.key));
-    dups.body.querySelector('#dupAll').onclick = () => { gs.forEach(hide); toast(`Скрыто песен: ${extra}`); drawDups(); };
-    dups.body.querySelectorAll('.dup-hide').forEach((b) => { b.onclick = () => { hide(gs[+b.closest('.dup-g').dataset.g]); drawDups(); }; });
+    const del = async (g) => { for (const r of g.slice(1)) await removeTrack(r.key); };
+    const sure = (btn, text, fn) => { btn.onclick = () => { if (btn.dataset.sure) fn(); else { btn.dataset.sure = 1; btn.textContent = text; } }; };
+    dups.body.querySelector('#dupClose').onclick = dups.close;
+    dups.body.querySelector('#dupAllHide').onclick = () => { gs.forEach(hide); toast(`Скрыто песен: ${extra}`); drawDups(); };
+    sure(dups.body.querySelector('#dupAllDel'), 'Точно удалить все?', async () => { for (const g of gs) await del(g); drawDups(); });
+    dups.body.querySelectorAll('.dup-g').forEach((box) => {
+      const g = gs[+box.dataset.g];
+      box.querySelector('.dup-hide').onclick = () => { hide(g); drawDups(); };
+      sure(box.querySelector('.dup-del'), 'Точно удалить?', async () => { await del(g); drawDups(); });
+      box.querySelector('.dup-keep').onclick = () => { const m = ign(); m[sig(g)] = 1; try { localStorage.setItem(ignKey, JSON.stringify(m)); } catch {} drawDups(); };
+    });
   }
+
+  // Кнопка «Проверить дубликаты» — самая первая в настройках.
+  const topBtn = () => {
+    const head = document.querySelector('#settings .set-head, .settings .set-head');
+    if (!head || document.getElementById('dupTopBtn')) return;
+    const b = document.createElement('button');
+    b.id = 'dupTopBtn'; b.className = 'ghost'; b.textContent = 'Проверить дубликаты песен';
+    b.style.cssText = 'margin:8px 0;width:100%;padding:12px;border-radius:12px';
+    b.onclick = () => ACTIONS.openDups();
+    head.insertAdjacentElement('afterend', b);
+  };
+  topBtn(); new MutationObserver(topBtn).observe(document.body, { childList: true, subtree: true });
 
   Object.assign(ACTIONS, {
     openStats() { drawStats(); stats.open(); },
