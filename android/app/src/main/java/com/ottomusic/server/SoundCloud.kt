@@ -174,23 +174,30 @@ object SoundCloud {
             .ifEmpty { t.optJSONObject("user")?.optString("username").orEmpty() }
         val auth = t.optString("track_authorization")
         val trans = t.optJSONObject("media")?.optJSONArray("transcodings") ?: return "нет файла"
-        val cands = ArrayList<JSONObject>()
-        for (pass in 0..1) {
-            for (i in 0 until trans.length()) {
-                val x = trans.getJSONObject(i)
-                val mime = x.optJSONObject("format")?.optString("mime_type").orEmpty()
-                val proto = x.optJSONObject("format")?.optString("protocol").orEmpty()
-                if (!mime.startsWith("audio/mpeg")) continue
-                if ((pass == 0 && proto == "progressive") || (pass == 1 && proto == "hls")) cands.add(x)
+        // Порядок: mp3 (прямой, потом hls), затем aac и opus (hls). Зашифрованные (DRM) пропускаем.
+        fun kind(x: JSONObject): Int {
+            val f = x.optJSONObject("format") ?: return -1
+            val mime = f.optString("mime_type"); val proto = f.optString("protocol")
+            val url = x.optString("url")
+            if (proto.startsWith("ctr-") || proto.startsWith("cbc-") || proto.contains("encrypted") || url.contains("/encrypted")) return -1
+            if (x.optString("preset").startsWith("abr")) return -1
+            return when {
+                mime.startsWith("audio/mpeg") && proto == "progressive" -> 0
+                mime.startsWith("audio/mpeg") -> 1
+                mime.startsWith("audio/mp4") -> 2
+                mime.startsWith("audio/ogg") -> 3
+                else -> -1
             }
         }
-        if (cands.isEmpty()) return "нет mp3-потока"
+        val cands = ArrayList<JSONObject>()
+        for (k in 0..3) for (i in 0 until trans.length()) { val x = trans.getJSONObject(i); if (kind(x) == k) cands.add(x) }
+        if (cands.isEmpty()) return "нет подходящего формата"
 
         val clean = (if (artist.isNotEmpty()) "$artist - $title" else title)
             .replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), "_").take(120)
-        val display = "$clean.mp3"
+        val exts = listOf("mp3", "m4a", "ogg")
         val durMs = t.optLong("full_duration", t.optLong("duration", 0L))
-        val oldId = existingId(ctx, display)
+        val oldId = exts.firstNotNullOfOrNull { existingId(ctx, "$clean.$it") }
         if (oldId != null) {
             // Уже скачано раньше: чинимся — без длительности песня не попадает в библиотеку.
             try {
@@ -209,6 +216,10 @@ object SoundCloud {
         var lastErr = "нет потока"
         for (tr in cands) {
             val progressive = tr.optJSONObject("format")?.optString("protocol") == "progressive"
+            val k = kind(tr)
+            val ext = if (k <= 1) "mp3" else if (k == 2) "m4a" else "ogg"
+            val mimeOut = if (k <= 1) "audio/mpeg" else if (k == 2) "audio/mp4" else "audio/ogg"
+            val display = "$clean.$ext"
             var u = ""
             try {
                 val base = tr.getString("url")
@@ -228,13 +239,13 @@ object SoundCloud {
                 }
                 if (err != null) throw err
             } catch (e: Exception) {
-                lastErr = "ссылка на файл: ${e.message}"
+                lastErr = "ссылка на файл (${tr.optJSONObject("format")?.optString("mime_type")?.substringBefore(";")} ${tr.optJSONObject("format")?.optString("protocol")}): ${e.message}"
                 continue
             }
             val resolver = ctx.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.Audio.Media.DISPLAY_NAME, display)
-                put(MediaStore.Audio.Media.MIME_TYPE, "audio/mpeg")
+                put(MediaStore.Audio.Media.MIME_TYPE, mimeOut)
                 put(MediaStore.Audio.Media.RELATIVE_PATH, FOLDER)
                 put(MediaStore.Audio.Media.TITLE, title)
                 if (artist.isNotEmpty()) put(MediaStore.Audio.Media.ARTIST, artist)
@@ -254,10 +265,15 @@ object SoundCloud {
                         } finally { c.disconnect() }
                     } else {
                         val base = u.substringBeforeLast('/') + "/"
+                        fun abs(l: String) = if (l.startsWith("http")) l else base + l
                         for (line in getText(u).lines()) {
                             val l = line.trim()
+                            if (l.startsWith("#EXT-X-MAP")) {
+                                Regex("""URI="([^"]+)"""").find(l)?.let { out.write(getBytes(abs(it.groupValues[1]))) }
+                                continue
+                            }
                             if (l.isEmpty() || l.startsWith("#")) continue
-                            out.write(getBytes(if (l.startsWith("http")) l else base + l))
+                            out.write(getBytes(abs(l)))
                         }
                     }
                 } ?: throw IOException("не открыть файл")
@@ -265,7 +281,7 @@ object SoundCloud {
                 return null
             } catch (e: Exception) {
                 try { resolver.delete(uri, null, null) } catch (_: Exception) { }
-                lastErr = "загрузка (${if (progressive) "mp3" else "hls"}): ${e.message}"
+                lastErr = "загрузка ($ext${if (progressive) "" else " hls"}): ${e.message}"
             }
         }
         throw IOException(lastErr)
@@ -277,9 +293,10 @@ object SoundCloud {
         val fresh = JSONObject(getText("https://api-v2.soundcloud.com/tracks/${t.getLong("id")}?client_id=$cid"))
         val arr = fresh.getJSONObject("media").getJSONArray("transcodings")
         val proto = tr.getJSONObject("format").optString("protocol")
+        val mime0 = tr.getJSONObject("format").optString("mime_type").substringBefore(';')
         for (i in 0 until arr.length()) {
             val x = arr.getJSONObject(i)
-            if (x.getJSONObject("format").optString("protocol") == proto && x.getJSONObject("format").optString("mime_type").startsWith("audio/mpeg"))
+            if (x.getJSONObject("format").optString("protocol") == proto && x.getJSONObject("format").optString("mime_type").startsWith(mime0))
                 return "${x.getString("url")}?client_id=$cid&track_authorization=${enc(fresh.optString("track_authorization"))}"
         }
         throw IOException("нет потока в свежих данных")
