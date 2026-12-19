@@ -166,7 +166,7 @@ class PlayerActivity : Activity() {
             web.clearCache(true)
             web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
             web.loadUrl("http://127.0.0.1:${ServerState.PORT}/app/index.html")
-            main.postDelayed({ checkPage() }, 7000)
+            // строка диагностики отключена (0.13.10)
             return
         }
         waited++

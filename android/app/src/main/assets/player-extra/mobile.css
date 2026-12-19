@@ -102,3 +102,9 @@ body.android .set-sub span { width: 96px; }
 body.android.lib-open .lib { background: #0a0a0a; }
 body.android .set-sub { flex-wrap: wrap; }
 body.android .set-sub span { width: 100%; flex: 1 0 100%; }
+
+/* Крестик «выйти из поиска» */
+body.android .searchbox { position: relative; }
+body.android #searchX { display: none; position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 34px; height: 34px; border-radius: 50%; border: 0; background: rgba(255,255,255,.14); color: #fff; font-size: 18px; line-height: 34px; padding: 0; z-index: 5; }
+body.android .searchbox:focus-within #searchX, body.android .searchbox:has(input:not(:placeholder-shown)) #searchX { display: block; }
+body.android .searchbox input { padding-right: 46px; }

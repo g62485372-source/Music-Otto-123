@@ -224,4 +224,25 @@
     if (document.body.classList.contains('lib-open') && window.innerWidth <= 760) { $('#libBtn').click(); return true; }
     return false;
   };
+
+  // Поиск: крестик и выход (очистить, свернуть).
+  (function searchExit() {
+    const go = () => {
+      const box = document.querySelector('.searchbox'), inp = document.getElementById('search');
+      if (!box || !inp) return setTimeout(go, 500);
+      if (document.getElementById('searchX')) return;
+      const x = document.createElement('button');
+      x.id = 'searchX'; x.type = 'button'; x.textContent = '✕'; x.setAttribute('aria-label', 'Закрыть поиск');
+      const close = (e) => { if (e) { e.preventDefault(); e.stopPropagation(); } inp.value = ''; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.blur(); };
+      x.addEventListener('mousedown', (e) => e.preventDefault());
+      x.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+      x.addEventListener('click', close);
+      x.addEventListener('touchend', close);
+      box.appendChild(x);
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); if (e.key === 'Enter') inp.blur(); });
+      // Касание списка убирает клавиатуру, поиск остаётся в тексте
+      document.addEventListener('touchstart', (e) => { if (document.activeElement === inp && !e.target.closest('.searchbox')) inp.blur(); }, { passive: true });
+    };
+    go();
+  })();
 })();
