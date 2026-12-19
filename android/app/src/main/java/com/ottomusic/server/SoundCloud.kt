@@ -127,7 +127,7 @@ object SoundCloud {
                 problems.add("$title — ${e.message ?: "ошибка"}")
             }
         }
-        if (saved.isEmpty() && problems.isNotEmpty()) throw IOException("не получилось скачать: ${problems.take(3).joinToString("; ")}")
+        if (saved.isEmpty() && problems.isNotEmpty()) throw IOException("не получилось скачать (песен в ссылке: ${tracks.size}): ${problems.take(3).joinToString("; ")}\n${diag(ctx)}")
         return Result(saved, problems).also { it.diag = diag(ctx) }
     }
 
@@ -211,14 +211,22 @@ object SoundCloud {
             val progressive = tr.optJSONObject("format")?.optString("protocol") == "progressive"
             var u = ""
             try {
-                for (attempt in 0..1) {
+                val base = tr.getString("url")
+                val variants = listOf(
+                    { "$base?client_id=${clientId(false)}&track_authorization=${enc(auth)}" },
+                    { "$base?client_id=${clientId(true)}&track_authorization=${enc(auth)}" },
+                    { "$base?client_id=${clientId(false)}" },
+                    { freshUrl(t, tr) },
+                )
+                var err: Exception? = null
+                for (v in variants) {
                     try {
-                        u = JSONObject(getText("${tr.getString("url")}?client_id=${clientId(attempt == 1)}&track_authorization=${enc(auth)}")).getString("url")
+                        u = JSONObject(getText(v())).getString("url")
+                        err = null
                         break
-                    } catch (e: Exception) {
-                        if (attempt == 1) throw e
-                    }
+                    } catch (e: Exception) { err = e }
                 }
+                if (err != null) throw err
             } catch (e: Exception) {
                 lastErr = "ссылка на файл: ${e.message}"
                 continue
@@ -261,6 +269,20 @@ object SoundCloud {
             }
         }
         throw IOException(lastErr)
+    }
+
+    /** Свежие данные о треке: ссылка на поток могла устареть. */
+    private fun freshUrl(t: JSONObject, tr: JSONObject): String {
+        val cid = clientId(true)
+        val fresh = JSONObject(getText("https://api-v2.soundcloud.com/tracks/${t.getLong("id")}?client_id=$cid"))
+        val arr = fresh.getJSONObject("media").getJSONArray("transcodings")
+        val proto = tr.getJSONObject("format").optString("protocol")
+        for (i in 0 until arr.length()) {
+            val x = arr.getJSONObject(i)
+            if (x.getJSONObject("format").optString("protocol") == proto && x.getJSONObject("format").optString("mime_type").startsWith("audio/mpeg"))
+                return "${x.getString("url")}?client_id=$cid&track_authorization=${enc(fresh.optString("track_authorization"))}"
+        }
+        throw IOException("нет потока в свежих данных")
     }
 
     private fun existingId(ctx: Context, display: String): Long? {
