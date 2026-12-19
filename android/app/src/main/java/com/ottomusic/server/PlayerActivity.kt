@@ -238,8 +238,8 @@ class PlayerActivity : Activity() {
                 fun say(t: String) { js("window.__scStatus && __scStatus(${JSONObject.quote(t)}, false)") }
                 try {
                     val url = SoundCloud.findLink(link) ?: throw RuntimeException("Вставь ссылку на SoundCloud")
-                    val names = SoundCloud.download(applicationContext, url) { say(it) }
-                    js("window.__scStatus && __scStatus(${JSONObject.quote(if (names.size == 1) "Готово: " + names[0] else "Готово, песен: " + names.size)}, true)")
+                    val r = SoundCloud.download(applicationContext, url) { say(it) }
+                    js("window.__scStatus && __scStatus(${JSONObject.quote(r.summary())}, true)")
                 } catch (e: Exception) {
                     js("window.__scStatus && __scStatus(${JSONObject.quote("Не получилось: " + (e.message ?: "ошибка"))}, true)")
                 }

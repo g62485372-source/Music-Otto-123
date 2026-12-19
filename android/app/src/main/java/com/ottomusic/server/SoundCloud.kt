@@ -79,7 +79,8 @@ object SoundCloud {
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     /** Возвращает названия сохранённых песен. say — короткие сообщения о ходе работы. */
-    fun download(ctx: Context, link: String, say: (String) -> Unit): List<String> {
+    fun download(ctx: Context, link: String, say: (String) -> Unit): Result {
+        val problems = ArrayList<String>()
         var url = link
         if (url.contains("//on.soundcloud.com")) {
             val c = open(url)
@@ -93,43 +94,65 @@ object SoundCloud {
             "playlist" -> {
                 val arr = root.optJSONArray("tracks") ?: JSONArray()
                 val missing = ArrayList<Long>()
-                for (i in 0 until minOf(arr.length(), 60)) {
+                for (i in 0 until minOf(arr.length(), 300)) {
                     val t = arr.getJSONObject(i)
                     if (t.has("media")) tracks.add(t) else missing.add(t.optLong("id"))
                 }
                 var i = 0
                 while (i < missing.size) {
                     val part = missing.subList(i, minOf(i + 30, missing.size)).joinToString(",")
-                    val res = JSONArray(getText("https://api-v2.soundcloud.com/tracks?ids=$part&client_id=${clientId()}"))
-                    for (k in 0 until res.length()) tracks.add(res.getJSONObject(k))
+                    var ok = false
+                    for (attempt in 0..1) {
+                        try {
+                            val res = JSONArray(getText("https://api-v2.soundcloud.com/tracks?ids=$part&client_id=${clientId(attempt == 1)}"))
+                            for (k in 0 until res.length()) tracks.add(res.getJSONObject(k))
+                            ok = true
+                            break
+                        } catch (_: Exception) { }
+                    }
+                    if (!ok) problems.add("не удалось получить данные о ${minOf(30, missing.size - i)} песнях")
                     i += 30
                 }
             }
             else -> throw IOException("это не песня и не плейлист")
         }
         val saved = ArrayList<String>()
-        var skipped = 0
         for ((n, t) in tracks.withIndex()) {
             val title = t.optString("title", "Без названия")
             say("Скачиваю ${n + 1} из ${tracks.size}: $title")
             try {
-                if (saveTrack(ctx, t)) saved.add(title)
+                val why = saveTrack(ctx, t)
+                if (why == null) saved.add(title) else problems.add("$title — $why")
             } catch (e: Exception) {
-                skipped++
+                problems.add("$title — ${e.message ?: "ошибка"}")
             }
         }
-        if (saved.isEmpty() && skipped > 0) throw IOException("не получилось скачать (песня закрыта или только отрывок)")
-        return saved
+        if (saved.isEmpty() && problems.isNotEmpty()) throw IOException("не получилось скачать: ${problems.take(3).joinToString("; ")}")
+        return Result(saved, problems)
     }
 
-    private fun saveTrack(ctx: Context, t: JSONObject): Boolean {
+    class Result(val saved: List<String>, val problems: List<String>) {
+        fun summary(): String {
+            val head = if (saved.size == 1) "Готово: ${saved[0]}" else "Готово, песен: ${saved.size}"
+            if (problems.isEmpty()) return head
+            val closed = problems.count { it.contains("закрыта") || it.contains("отрывок") }
+            val other = problems.size - closed
+            val parts = ArrayList<String>()
+            if (closed > 0) parts.add("закрытых или отрывков: $closed")
+            if (other > 0) parts.add("не получилось: $other")
+            return "$head. Пропущено — ${parts.joinToString(", ")}"
+        }
+    }
+
+    private fun saveTrack(ctx: Context, t: JSONObject): String? {
         val policy = t.optString("policy")
-        if (policy == "BLOCK" || policy == "SNIP") return false
+        if (policy == "BLOCK") return "закрыта"
+        if (policy == "SNIP") return "только отрывок"
         val title = t.optString("title", "Без названия")
         val artist = t.optJSONObject("publisher_metadata")?.optString("artist").orEmpty()
             .ifEmpty { t.optJSONObject("user")?.optString("username").orEmpty() }
         val auth = t.optString("track_authorization")
-        val trans = t.optJSONObject("media")?.optJSONArray("transcodings") ?: return false
+        val trans = t.optJSONObject("media")?.optJSONArray("transcodings") ?: return "нет файла"
         var pick: JSONObject? = null
         for (pass in 0..1) {
             for (i in 0 until trans.length()) {
@@ -141,15 +164,23 @@ object SoundCloud {
             }
             if (pick != null) break
         }
-        val tr = pick ?: return false
+        val tr = pick ?: return "нет mp3-потока"
         val progressive = tr.optJSONObject("format")?.optString("protocol") == "progressive"
 
         val clean = (if (artist.isNotEmpty()) "$artist - $title" else title)
             .replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), "_").take(120)
         val display = "$clean.mp3"
-        if (exists(ctx, display)) return true
+        if (exists(ctx, display)) return null
 
-        val u = JSONObject(getText("${tr.getString("url")}?client_id=${clientId()}&track_authorization=${enc(auth)}")).getString("url")
+        var u = ""
+        for (attempt in 0..1) {
+            try {
+                u = JSONObject(getText("${tr.getString("url")}?client_id=${clientId(attempt == 1)}&track_authorization=${enc(auth)}")).getString("url")
+                break
+            } catch (e: Exception) {
+                if (attempt == 1) throw e
+            }
+        }
 
         val resolver = ctx.contentResolver
         val values = ContentValues().apply {
@@ -184,7 +215,7 @@ object SoundCloud {
             try { resolver.delete(uri, null, null) } catch (_: Exception) { }
             throw e
         }
-        return true
+        return null
     }
 
     private fun exists(ctx: Context, display: String): Boolean {
