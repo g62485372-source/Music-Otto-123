@@ -43,7 +43,10 @@ class TrackRepository(private val context: Context) {
         val selection = "${MediaStore.Audio.Media.IS_RINGTONE} = 0 AND " +
             "${MediaStore.Audio.Media.IS_NOTIFICATION} = 0 AND " +
             "${MediaStore.Audio.Media.IS_ALARM} = 0 AND " +
-            "${MediaStore.Audio.Media.DURATION} >= 30000"
+            "(${MediaStore.Audio.Media.DURATION} >= 30000 OR " +
+            "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE 'Music/SoundCloud Otto%' OR " +
+            "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE 'Music/Telegram Otto%') AND " +
+            "${MediaStore.Audio.Media.IS_PENDING} = 0"
         val sort = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
 
         context.contentResolver.query(
