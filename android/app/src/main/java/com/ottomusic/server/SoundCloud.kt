@@ -170,7 +170,22 @@ object SoundCloud {
         val clean = (if (artist.isNotEmpty()) "$artist - $title" else title)
             .replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), "_").take(120)
         val display = "$clean.mp3"
-        if (exists(ctx, display)) return null
+        val durMs = t.optLong("full_duration", t.optLong("duration", 0L))
+        val oldId = existingId(ctx, display)
+        if (oldId != null) {
+            // Уже скачано раньше: чинимся — без длительности песня не попадает в библиотеку.
+            try {
+                ctx.contentResolver.update(
+                    android.content.ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, oldId),
+                    ContentValues().apply {
+                        put(MediaStore.Audio.Media.IS_MUSIC, 1)
+                        put(MediaStore.Audio.Media.TITLE, title)
+                        if (artist.isNotEmpty()) put(MediaStore.Audio.Media.ARTIST, artist)
+                        if (durMs > 0) put(MediaStore.Audio.Media.DURATION, durMs)
+                    }, null, null)
+            } catch (_: Exception) { }
+            return null
+        }
 
         var u = ""
         for (attempt in 0..1) {
@@ -189,6 +204,8 @@ object SoundCloud {
             put(MediaStore.Audio.Media.RELATIVE_PATH, FOLDER)
             put(MediaStore.Audio.Media.TITLE, title)
             if (artist.isNotEmpty()) put(MediaStore.Audio.Media.ARTIST, artist)
+            put(MediaStore.Audio.Media.IS_MUSIC, 1)
+            if (durMs > 0) put(MediaStore.Audio.Media.DURATION, durMs)
             put(MediaStore.Audio.Media.IS_PENDING, 1)
         }
         val uri = resolver.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
@@ -218,13 +235,13 @@ object SoundCloud {
         return null
     }
 
-    private fun exists(ctx: Context, display: String): Boolean {
+    private fun existingId(ctx: Context, display: String): Long? {
         ctx.contentResolver.query(
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
             arrayOf(MediaStore.Audio.Media._ID),
             "${MediaStore.Audio.Media.DISPLAY_NAME} = ? AND ${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?",
             arrayOf(display, "$FOLDER%"), null,
-        )?.use { return it.moveToFirst() }
-        return false
+        )?.use { return if (it.moveToFirst()) it.getLong(0) else null }
+        return null
     }
 }
