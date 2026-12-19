@@ -128,11 +128,32 @@ object SoundCloud {
             }
         }
         if (saved.isEmpty() && problems.isNotEmpty()) throw IOException("не получилось скачать: ${problems.take(3).joinToString("; ")}")
-        return Result(saved, problems)
+        return Result(saved, problems).also { it.diag = diag(ctx) }
     }
 
+    /** Проверка: сколько файлов в папке и сколько из них видно списку. */
+    private fun diag(ctx: Context): String = try {
+        var all = 0; var pending = 0; var shortOrNoDur = 0; var empty = 0; var notMusic = 0
+        ctx.contentResolver.query(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.Audio.Media.IS_PENDING, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.IS_MUSIC),
+            "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?", arrayOf("$FOLDER%"), null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                all++
+                if (c.getInt(0) != 0) pending++
+                if (c.getLong(1) < 30000) shortOrNoDur++
+                if (c.getLong(2) < 10000) empty++
+                if (c.getInt(3) == 0) notMusic++
+            }
+        }
+        "В папке SoundCloud Otto файлов: $all (пустых: $empty, без длительности: $shortOrNoDur, не музыка: $notMusic, недокачанных: $pending)"
+    } catch (e: Exception) { "проверка папки: ${e.message}" }
+
     class Result(val saved: List<String>, val problems: List<String>) {
-        fun summary(): String {
+        var diag = ""
+        fun summary(): String = base() + (if (diag.isNotEmpty()) "\n$diag" else "")
+        private fun base(): String {
             val head = if (saved.size == 1) "Готово: ${saved[0]}" else "Готово, песен: ${saved.size}"
             if (problems.isEmpty()) return head
             val closed = problems.count { it.contains("закрыта") || it.contains("отрывок") }
