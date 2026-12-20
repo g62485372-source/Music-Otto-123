@@ -297,6 +297,18 @@ class MusicServer(
                 }
                 return json(if (f.exists()) f.readText(Charsets.UTF_8) else "null")
             }
+            "anime" -> {
+                val f = java.io.File(context.filesDir, "anime.json")
+                if (session.method == Method.POST) {
+                    val files = HashMap<String, String>()
+                    session.parseBody(files)
+                    val body = files["postData"] ?: return text(Response.Status.BAD_REQUEST, "no body")
+                    JSONObject(body)
+                    f.writeText(body, Charsets.UTF_8)
+                    return json("{\"ok\":true}")
+                }
+                return json(if (f.exists()) f.readText(Charsets.UTF_8) else "null")
+            }
             "lyrics" -> {
                 val q = session.parameters
                 return json(

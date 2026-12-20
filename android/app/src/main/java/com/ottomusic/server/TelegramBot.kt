@@ -137,6 +137,7 @@ class TelegramBot(
                 "count" to "Сколько песен на телефоне",
                 "last" to "Последние принятые песни",
                 "find" to "Найти песню: /find название",
+                "anime" to "Аниме: избранное, история, хочу посмотреть",
                 "help" to "Список команд",
                 "ping" to "Проверка связи",
                 "memory" to "Что я помню о тебе",
@@ -809,6 +810,35 @@ class TelegramBot(
     }
 
     /** Проверка всей цепочки без ИИ: ключ GitHub, запись файла, облако, получение результата, отправка файла в чат. */
+    /** Команды /anime: данные лежат в anime.json (их же читает страница каталога). */
+    private fun animeCmd(arg: String): String {
+        val f = java.io.File(context.filesDir, "anime.json")
+        val o = try { if (f.exists()) org.json.JSONObject(f.readText(Charsets.UTF_8)) else org.json.JSONObject() } catch (_: Exception) { org.json.JSONObject() }
+        val fav = o.optJSONArray("fav") ?: org.json.JSONArray()
+        val hist = o.optJSONArray("hist") ?: org.json.JSONArray()
+        val want = o.optJSONArray("want") ?: org.json.JSONArray()
+        val a = arg.trim()
+        if (a.startsWith("add ") || a.startsWith("добавь ")) {
+            val name = a.substringAfter(' ').trim()
+            if (name.isEmpty()) return "Напиши так: /anime add название"
+            want.put(name); o.put("want", want)
+            f.writeText(o.toString(), Charsets.UTF_8)
+            return "Добавила в «Хочу посмотреть»: $name"
+        }
+        if (a == "want" || a == "хочу") {
+            if (want.length() == 0) return "Список «Хочу посмотреть» пуст. Добавь: /anime add название"
+            return "Хочу посмотреть:\n" + (0 until want.length()).joinToString("\n") { "• " + want.getString(it) }
+        }
+        val sb = StringBuilder()
+        if (hist.length() > 0) {
+            val h = hist.getJSONObject(hist.length() - 1)
+            sb.append("Остановился: ${h.optString("title")}, серия ${h.optInt("ep")}\n\n")
+        }
+        sb.append(if (fav.length() == 0) "Избранное пусто." else "Избранное:\n" + (0 until fav.length()).joinToString("\n") { "• " + fav.getJSONObject(it).optString("title") })
+        sb.append("\n\nСмотреть: в приложении Music Otto → плеер → Настройки → «Аниме». Добавить в список: /anime add название")
+        return sb.toString()
+    }
+
     private fun selfTest(tk: String, owner: Long) {
         Thread {
             try {
@@ -1471,12 +1501,13 @@ class TelegramBot(
                 tk, owner,
                 "Пересылай мне песни, я сохраню их на телефон.\n\n" +
                     "/status: что делаю сейчас\n/count: сколько песен на телефоне\n" +
-                    "/last: последние принятые\n/find название: найти песню\n/ping: проверка связи\n/memory: что я о тебе помню\n/forget: забыть всё, что помню\n/guests: кому разрешено писать мне\n/invite: ссылка для друга\n/task описание: поручить задачу агенту-программисту\n/accept: принять правки агента\n/game описание: сделать игру (агент проверит её и соберёт APK)\n/test: проверить мастерскую и отправку файлов",
+                    "/last: последние принятые\n/find название: найти песню\n/ping: проверка связи\n/memory: что я о тебе помню\n/forget: забыть всё, что помню\n/guests: кому разрешено писать мне\n/invite: ссылка для друга\n/task описание: поручить задачу агенту-программисту\n/accept: принять правки агента\n/game описание: сделать игру (агент проверит её и соберёт APK)\n/test: проверить мастерскую и отправку файлов\n/anime: избранное и история аниме\n/anime add название: добавить в «Хочу посмотреть»\n/anime want: что в списке «Хочу посмотреть»",
             )
             "/task" -> send(tk, owner, startTask(tk, owner, arg).let { if (it.startsWith("Агент взялся")) "Агент взялся за дело, отчёт придёт сам." else it })
             "/accept" -> send(tk, owner, acceptTask(arg))
             "/game" -> send(tk, owner, startGame(tk, owner, arg).let { if (it.startsWith("Игра «") || it.startsWith("Сложная игра")) "Взялась за игру: напишу, проверю и соберу APK. Простая займёт 5–25 минут, сложная до часа. Пришлю сама." else it })
             "/test" -> { send(tk, owner, "Проверяю мастерскую и отправку файлов, пришлю по шагам."); selfTest(tk, owner) }
+            "/anime" -> send(tk, owner, animeCmd(arg))
             "/ping" -> send(tk, owner, "На связи ✓")
             "/invite" -> {
                 val code = makeInvite()

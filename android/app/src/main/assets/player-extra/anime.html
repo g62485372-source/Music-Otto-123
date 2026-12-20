@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Аниме</title>
+<style>
+:root{--bg:#0b0b0c;--card:#16171a;--line:#26272b;--tx:#f2f2f3;--mu:#9a9ba1;--ac:#fff}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 system-ui,sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 14px;border-bottom:1px solid var(--line)}
+.row{display:flex;gap:8px;align-items:center}
+h1{font-size:18px;margin:0;flex:1}
+button,input,select{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px}
+button{cursor:pointer}button.pri{background:#fff;color:#000;border-color:#fff}
+input{width:100%}
+.tabs{display:flex;gap:6px;margin-top:10px;overflow-x:auto}
+.tabs button{white-space:nowrap;padding:8px 14px;border-radius:20px}
+.tabs button.on{background:#fff;color:#000}
+main{padding:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:12px}
+.card{background:var(--card);border-radius:14px;overflow:hidden;border:1px solid var(--line)}
+.card img{width:100%;aspect-ratio:2/3;object-fit:cover;display:block;background:#222}
+.card div{padding:8px 10px;font-size:13px}
+.card small{color:var(--mu);display:block}
+.chips{display:flex;gap:6px;overflow-x:auto;margin:10px 0}
+.chips button{padding:6px 12px;border-radius:16px;white-space:nowrap;font-size:13px}
+.chips button.on{background:#fff;color:#000}
+.det{display:flex;gap:14px;flex-wrap:wrap}.det img{width:140px;border-radius:12px}
+.det .t{flex:1;min-width:200px}
+.eps{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.eps button{min-width:48px;padding:8px 10px}.eps button.has{border-color:#888}.eps button.on{background:#fff;color:#000}
+video,iframe{width:100%;aspect-ratio:16/9;background:#000;border:0;border-radius:12px;display:block}
+.note{color:var(--mu);font-size:13px;margin:8px 0}
+.hidden{display:none}
+.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin:12px 0}
+.desc{color:#cfcfd3;font-size:14px;max-height:9em;overflow:auto}
+</style></head><body>
+<header>
+  <div class="row"><button id="back" class="hidden">←</button><h1 id="ttl">Аниме</h1><button id="home">✕</button></div>
+  <div id="bar">
+    <div class="row" style="margin-top:10px"><input id="q" type="search" placeholder="Найти аниме…"><button id="go" class="pri">Найти</button></div>
+    <div class="tabs" id="tabs"><button data-t="cat" class="on">Каталог</button><button data-t="fav">Избранное</button><button data-t="hist">История</button><button data-t="want">Хочу посмотреть</button></div>
+  </div>
+</header>
+<main id="m"></main>
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s), m = $('#m');
+  const GENRES = ['Action','Adventure','Comedy','Drama','Fantasy','Romance','Sci-Fi','Slice of Life','Sports','Mystery','Horror','Music'];
+  let S = { fav: [], hist: [], want: [], src: {} };
+  let tab = 'cat', genre = '', query = '', cur = null, ep = 0;
+  const save = () => fetch('/app/api/anime', { method: 'POST', body: JSON.stringify(S) }).catch(() => {});
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  async function ani(query, vars) {
+    const r = await fetch('https://graphql.anilist.co', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query, variables: vars }) });
+    const j = await r.json(); if (j.errors) throw new Error(j.errors[0].message); return j.data;
+  }
+  const LIST = `query($s:String,$g:String,$p:Int){Page(page:$p,perPage:30){media(type:ANIME,search:$s,genre:$g,sort:POPULARITY_DESC,isAdult:false){id title{romaji english}coverImage{large}episodes seasonYear averageScore}}}`;
+  const ONE = `query($id:Int){Media(id:$id){id title{romaji english}coverImage{large}description(asHtml:false)episodes status genres averageScore nextAiringEpisode{episode airingAt}}}`;
+  const ttl = (t) => t.english || t.romaji;
+  const card = (a) => `<div class="card" data-id="${a.id}"><img loading="lazy" src="${esc(a.poster || a.coverImage?.large || '')}"><div>${esc(a.title.english || a.title.romaji || a.title)}<small>${a.episodes ? a.episodes + ' эп.' : ''}${a.seasonYear ? ' · ' + a.seasonYear : ''}</small></div></div>`;
+  const isFav = (id) => S.fav.some((x) => x.id === id);
+
+  async function showList() {
+    $('#back').classList.add('hidden'); $('#bar').classList.remove('hidden'); $('#ttl').textContent = 'Аниме';
+    if (tab === 'fav') { m.innerHTML = S.fav.length ? `<div class="grid">${S.fav.map((a) => card({ ...a, title: { romaji: a.title } })).join('')}</div>` : '<div class="note">Пока пусто. Открой аниме и нажми «В избранное».</div>'; bind(); return; }
+    if (tab === 'hist') { m.innerHTML = S.hist.length ? S.hist.slice().reverse().map((h) => `<div class="box row" data-id="${h.id}" style="cursor:pointer"><div style="flex:1">${esc(h.title)}<div class="note">Серия ${h.ep} · ${new Date(h.ts).toLocaleString('ru')}</div></div>▶</div>`).join('') : '<div class="note">История пуста.</div>'; bind(); return; }
+    if (tab === 'want') { m.innerHTML = `<div class="note">Сюда попадает всё, что ты пишешь боту командой /anime add название.</div>` + (S.want.length ? S.want.map((w, i) => `<div class="box row"><div style="flex:1">${esc(w)}</div><button data-find="${i}">Найти</button><button data-del="${i}">✕</button></div>`).join('') : '<div class="note">Список пуст.</div>'); m.querySelectorAll('[data-find]').forEach((b) => b.onclick = () => { query = S.want[+b.dataset.find]; $('#q').value = query; tab = 'cat'; setTabs(); showList(); }); m.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { S.want.splice(+b.dataset.del, 1); save(); showList(); }); return; }
+    m.innerHTML = `<div class="chips"><button data-g="" class="${genre ? '' : 'on'}">Популярное</button>${GENRES.map((g) => `<button data-g="${g}" class="${genre === g ? 'on' : ''}">${g}</button>`).join('')}</div><div id="gr" class="note">Загружаю…</div>`;
+    m.querySelectorAll('[data-g]').forEach((b) => b.onclick = () => { genre = b.dataset.g; showList(); });
+    try { const d = await ani(LIST, { s: query || undefined, g: genre || undefined, p: 1 }); const L = d.Page.media; $('#gr').outerHTML = L.length ? `<div class="grid">${L.map(card).join('')}</div>` : '<div class="note">Ничего не нашлось.</div>'; bind(); }
+    catch (e) { $('#gr').textContent = 'Не получилось загрузить каталог: ' + e.message + '. Проверь интернет или VPN на телефоне.'; }
+  }
+  const bind = () => m.querySelectorAll('[data-id]').forEach((c) => c.onclick = () => open(+c.dataset.id));
+
+  async function open(id) {
+    m.innerHTML = '<div class="note">Загружаю…</div>';
+    try { cur = (await ani(ONE, { id })).Media; } catch (e) { m.innerHTML = '<div class="note">Не получилось: ' + esc(e.message) + '</div>'; return; }
+    ep = 0; drawDetail();
+  }
+  const srcOf = (n) => (S.src[cur.id] || {})[n];
+  function embed(u) {
+    const y = u.match(/(?:youtu\.be\/|v=|embed\/|shorts\/)([\w-]{11})/); if (y) return `<iframe src="https://www.youtube.com/embed/${y[1]}?rel=0" allow="autoplay;fullscreen" allowfullscreen></iframe>`;
+    return `<video src="${esc(u)}" controls playsinline></video>`;
+  }
+  function drawDetail() {
+    $('#bar').classList.add('hidden'); $('#back').classList.remove('hidden'); $('#ttl').textContent = ttl(cur.title);
+    const n = cur.episodes || (cur.nextAiringEpisode ? cur.nextAiringEpisode.episode - 1 : 12) || 12;
+    const next = cur.nextAiringEpisode ? `<div class="note">Следующая серия №${cur.nextAiringEpisode.episode}: ${new Date(cur.nextAiringEpisode.airingAt * 1000).toLocaleString('ru')}</div>` : '';
+    let h = `<div class="det"><img src="${esc(cur.coverImage.large)}"><div class="t"><div class="note">${esc((cur.genres || []).join(', '))}${cur.averageScore ? ' · ★ ' + cur.averageScore / 10 : ''} · ${esc(cur.status || '')}</div><div class="desc">${esc((cur.description || '').replace(/<[^>]+>/g, ''))}</div>${next}<div class="row" style="margin-top:10px"><button id="fv" class="${isFav(cur.id) ? 'pri' : ''}">${isFav(cur.id) ? '★ В избранном' : '☆ В избранное'}</button></div></div></div>`;
+    h += `<div class="eps">${Array.from({ length: Math.min(n, 300) }, (_, i) => `<button data-e="${i + 1}" class="${srcOf(i + 1) ? 'has' : ''} ${ep === i + 1 ? 'on' : ''}">${i + 1}</button>`).join('')}</div><div id="pl"></div>`;
+    m.innerHTML = h;
+    $('#fv').onclick = () => { if (isFav(cur.id)) S.fav = S.fav.filter((x) => x.id !== cur.id); else S.fav.push({ id: cur.id, title: ttl(cur.title), poster: cur.coverImage.large, episodes: cur.episodes }); save(); drawDetail(); };
+    m.querySelectorAll('[data-e]').forEach((b) => b.onclick = () => { ep = +b.dataset.e; drawDetail(); });
+    if (ep) drawPlayer();
+  }
+  function drawPlayer() {
+    const s = srcOf(ep), box = $('#pl');
+    if (s) {
+      S.hist = S.hist.filter((h) => !(h.id === cur.id && h.ep === ep)); S.hist.push({ id: cur.id, title: ttl(cur.title), ep, ts: Date.now() }); if (S.hist.length > 200) S.hist.shift(); save();
+      box.innerHTML = `<div class="box">Серия ${ep}</div>${embed(s)}<div class="row" style="margin-top:10px"><button id="chg">Заменить источник</button><button id="rm">Убрать</button></div>`;
+      $('#chg').onclick = () => { delete S.src[cur.id][ep]; drawPlayer(); };
+      $('#rm').onclick = () => { delete S.src[cur.id][ep]; save(); drawDetail(); };
+      return;
+    }
+    box.innerHTML = `<div class="box"><b>Серия ${ep}: добавь источник</b><div class="note">Вставь ссылку на официальный ролик (YouTube) или на видео, которое тебе можно смотреть, либо выбери свой файл.</div>
+      <input id="u" placeholder="https://…"><div class="row" style="margin-top:8px"><button id="ok" class="pri">Сохранить</button><button id="fl">Выбрать файл</button></div>
+      <div class="note"><label><input type="checkbox" id="all" style="width:auto"> Это шаблон для всех серий (замени номер на {n})</label></div></div>`;
+    const put = (u, all) => { const o = (S.src[cur.id] = S.src[cur.id] || {}); const N = cur.episodes || 24; if (all && u.includes('{n}')) for (let i = 1; i <= N; i++) o[i] = u.replace('{n}', i); else o[ep] = u; save(); drawDetail(); };
+    $('#ok').onclick = () => { const u = $('#u').value.trim(); if (/^https?:\/\//.test(u) || u.startsWith('/app/media/')) put(u, $('#all').checked); };
+    $('#fl').onclick = () => {
+      if (window.OttoNative && OttoNative.pick) { window.__picked = (id, r) => { if (r && r.path) put(r.path); else if (r && r.error) alert(r.error); }; OttoNative.pick(1, 'anime', 'video/*'); }
+      else { const f = document.createElement('input'); f.type = 'file'; f.accept = 'video/*'; f.onchange = () => { const x = f.files[0]; if (x) { $('#pl').innerHTML = `<div class="box">Файл открыт только на это время: ${esc(x.name)}</div><video src="${URL.createObjectURL(x)}" controls playsinline></video>`; } }; f.click(); }
+    };
+  }
+  function setTabs() { document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === tab)); }
+  document.querySelectorAll('#tabs button').forEach((b) => b.onclick = () => { tab = b.dataset.t; setTabs(); showList(); });
+  $('#go').onclick = () => { query = $('#q').value.trim(); tab = 'cat'; setTabs(); showList(); };
+  $('#q').onkeydown = (e) => { if (e.key === 'Enter') $('#go').click(); };
+  $('#back').onclick = () => { cur = null; showList(); };
+  $('#home').onclick = () => { if (history.length > 1) history.back(); else location.href = '/app/index.html'; };
+  fetch('/app/api/anime').then((r) => r.json()).then((d) => { if (d) S = Object.assign(S, d); }).catch(() => {}).finally(showList);
+})();
+</script></body></html>

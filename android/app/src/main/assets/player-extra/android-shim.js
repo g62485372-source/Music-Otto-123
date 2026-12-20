@@ -148,6 +148,13 @@
       const head = st.querySelector('.set-head');
       if (head) head.insertAdjacentElement('afterend', b); else st.prepend(b);
     }
+    if (!$('#animeBtn') && $('#phoneRefresh')) {
+      const a = document.createElement('button');
+      a.id = 'animeBtn'; a.className = 'btn'; a.textContent = 'Аниме';
+      a.style.cssText = 'margin:0 0 10px;width:100%;padding:12px;border-radius:12px;background:#fff;color:#000;border:0;font-size:15px';
+      a.onclick = () => { location.href = '/app/anime.html'; };
+      $('#phoneRefresh').insertAdjacentElement('afterend', a);
+    }
   }
 
   // Подгонка своего фона под экран телефона.
