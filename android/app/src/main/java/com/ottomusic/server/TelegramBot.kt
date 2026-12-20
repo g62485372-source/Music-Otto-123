@@ -112,9 +112,16 @@ class TelegramBot(
     }
 
     private fun send(token: String, chat: Long, text: String) {
-        try {
-            call(token, "sendMessage", JSONObject().put("chat_id", chat).put("text", text))
-        } catch (_: Exception) {
+        // Telegram принимает до 4096 знаков: длинное режем по строкам.
+        var rest = text
+        while (rest.isNotEmpty()) {
+            var part = rest.take(4000)
+            if (rest.length > 4000) { val cut = part.lastIndexOf('\n'); if (cut > 1500) part = part.take(cut) }
+            rest = rest.drop(part.length).trimStart('\n')
+            try {
+                call(token, "sendMessage", JSONObject().put("chat_id", chat).put("text", part).put("disable_web_page_preview", true))
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -137,6 +144,7 @@ class TelegramBot(
                 "count" to "Сколько песен на телефоне",
                 "last" to "Последние принятые песни",
                 "find" to "Найти песню: /find название",
+                "research" to "Изучить тему в интернете со ссылками",
                 "anime" to "Аниме: избранное, история, хочу посмотреть",
                 "help" to "Список команд",
                 "ping" to "Проверка связи",
@@ -514,7 +522,7 @@ class TelegramBot(
         return "забыто записей: ${l.size - keep.size}"
     }
 
-    private val actRe = Regex("(?m)^[ \\t*_>#`-]*(ПОИСК|БИБЛИОТЕКА|ПЕСНЯ|ПОМНИ|ЗАБУДЬ|ДУБЛИКАТЫ|СОБЕРИ|ЗАПУСТИ|ЧИТАЙ|ПРОЕКТЫ|ОТКРОЙ|ЗАДАЧА|ИГРА)[ \\t*_]*:[ \\t*_]*(.*)$")
+    private val actRe = Regex("(?m)^[ \\t*_>#`-]*(ПОИСК|БИБЛИОТЕКА|ПЕСНЯ|ПОМНИ|ЗАБУДЬ|ДУБЛИКАТЫ|СОБЕРИ|ЗАПУСТИ|ЧИТАЙ|ПРОЕКТЫ|ОТКРОЙ|ВИКИ|ЗАДАЧА|ИГРА)[ \\t*_]*:[ \\t*_]*(.*)$")
 
     private fun lineOf(t: Track): String {
         val s = t.durationMs / 1000
@@ -624,6 +632,7 @@ class TelegramBot(
         "ЧИТАЙ" -> readRepo(arg)
         "ПРОЕКТЫ" -> listProjects()
         "ОТКРОЙ" -> openPage(arg)
+        "ВИКИ" -> wikiPage(arg)
         "ЗАДАЧА" -> startTask(tk, owner, arg)
         "ИГРА" -> startGame(tk, owner, arg)
         else -> "неизвестное действие"
@@ -1165,6 +1174,8 @@ class TelegramBot(
             sys.append("ПЕСНЯ: название и/или исполнитель — прислать пользователю аудиофайл песни в этот чат.\n")
             sys.append("ДУБЛИКАТЫ: — показать повторяющиеся песни.\n")
             sys.append("ОТКРОЙ: ссылка — прочитать текст страницы по ссылке (ссылки бери из результатов поиска).\n")
+            sys.append("ВИКИ: тема — прочитать статью Википедии целиком (русскую, иначе английскую), в ответе есть строка «Источник: ссылка».\n")
+            sys.append("ГЛУБОКИЙ ПОИСК: для сложных вопросов («расскажи подробно», «изучи», сравнения, история, факты) сделай 2–3 ПОИСК разными словами, ВИКИ по теме, ОТКРОЙ по 1–2 самым надёжным страницам, сопоставь данные и ответь. В КОНЦЕ ответа всегда добавляй блок «Источники:» со списком полных https-ссылок на то, что реально прочитала или нашла, ссылки не выдумывай. Если источники расходятся, скажи об этом.\n")
             sys.append("КАК ИСКАТЬ: для вопросов о новостях и событиях сразу делай ПОИСК коротким запросом по сути («новости в мире», «курс доллара», «Linkin Park новый альбом»). Если результаты слабые или не по теме, сделай второй ПОИСК другими словами; если нужны подробности, сделай ОТКРОЙ по самой подходящей ссылке. Отвечай по найденному, называя источник и дату, не выдумывай. Никогда не пересказывай пользователю служебные строки и слова вроде «запрос» или «ПОИСК».\n")
             sys.append("ПОМНИ: короткий факт — сохранить надолго (имя, любимые жанры и исполнители, просьбы). Используй, когда пользователь просит запомнить или явно говорит о своих устойчивых вкусах. Секреты (пароли, ключи) не запоминай.\n")
             sys.append("ЗАБУДЬ: слова — стереть записи памяти с этими словами («всё» — стереть всё).\n")
@@ -1226,10 +1237,10 @@ class TelegramBot(
                 }
             }
             var rounds = 0
-            while (rounds < 4) {
+            while (rounds < 6) {
                 fileRe.findAll(answer).forEach { files[it.groupValues[1]] = it.groupValues[2] }
                 val plain = answer.replace(fileRe, "")
-                val acts = actRe.findAll(plain).map { it.groupValues[1] to it.groupValues[2].trim() }.toList().take(3)
+                val acts = actRe.findAll(plain).map { it.groupValues[1] to it.groupValues[2].trim() }.toList().take(4)
                 if (acts.isEmpty()) break
                 if (files.isEmpty() && acts.any { it.first == "СОБЕРИ" }) htmlRe.find(answer)?.let { files["index.html"] = it.groupValues[1] }
                 rounds++
@@ -1347,7 +1358,7 @@ class TelegramBot(
     private fun wikiLines(enc: String): List<String> {
         val j = JSONObject(httpGet("https://ru.wikipedia.org/w/api.php?action=query&list=search&srsearch=$enc&format=json&srlimit=4"))
         val arr = j.getJSONObject("query").getJSONArray("search")
-        return (0 until arr.length()).map { val o = arr.getJSONObject(it); "- " + o.optString("title") + ": " + clean(o.optString("snippet")) }
+        return (0 until arr.length()).map { val o = arr.getJSONObject(it); val t = o.optString("title"); "- " + t + ": " + clean(o.optString("snippet")) + " (https://ru.wikipedia.org/wiki/" + java.net.URLEncoder.encode(t.replace(' ', '_'), "UTF-8") + ")" }
     }
 
     private val newsStop = setOf("новости", "новость", "последние", "последняя", "свежие", "свежая", "главные", "сегодня", "сейчас", "что", "происходит", "случилось", "нового", "в", "мире", "мир", "мировые", "про", "за", "день", "сегодняшние", "news", "latest", "today", "world")
@@ -1382,6 +1393,28 @@ class TelegramBot(
         else ("Результаты поиска на " + df.format(java.util.Date()) + ":\n" + out.joinToString("\n")).take(5000)
     }
 
+    /** Статья Википедии целиком (русская, при неудаче английская) со ссылкой-источником. */
+    private fun wikiPage(topic: String): String {
+        val t = topic.trim()
+        if (t.isEmpty()) return "Нужна тема, например «ВИКИ: Linkin Park»."
+        for (lang in listOf("ru", "en")) {
+            try {
+                val enc = java.net.URLEncoder.encode(t, "UTF-8")
+                val os = org.json.JSONArray(httpGet("https://$lang.wikipedia.org/w/api.php?action=opensearch&search=$enc&limit=1&format=json"))
+                val title = os.getJSONArray(1).optString(0)
+                if (title.isEmpty()) continue
+                val e = java.net.URLEncoder.encode(title, "UTF-8")
+                val j = JSONObject(httpGet("https://$lang.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&redirects=1&titles=$e&format=json"))
+                val pages = j.getJSONObject("query").getJSONObject("pages")
+                val pg = pages.getJSONObject(pages.keys().next())
+                val text = pg.optString("extract").trim()
+                if (text.isEmpty()) continue
+                return "Википедия ($lang): $title\nИсточник: https://$lang.wikipedia.org/wiki/" + java.net.URLEncoder.encode(title.replace(' ', '_'), "UTF-8") + "\n" + text.take(9000)
+            } catch (_: Exception) { }
+        }
+        return "В Википедии по теме «$t» ничего не нашлось."
+    }
+
     /** Открыть страницу по ссылке и вернуть её текст. */
     private fun openPage(url: String): String {
         val u = url.trim().trim('<', '>', '"', ' ')
@@ -1390,7 +1423,7 @@ class TelegramBot(
             var html = httpGet(u, 700_000)
             html = html.replace(Regex("(?is)<(script|style|noscript|svg|head)[^>]*>.*?</\\1>"), " ")
             val text = cleanRss(html)
-            if (text.isEmpty()) "Страница пустая или закрыта." else "Текст страницы $u:\n" + text.take(7000)
+            if (text.isEmpty()) "Страница пустая или закрыта." else "Текст страницы (источник: $u):\n" + text.take(9000)
         } catch (e: Exception) {
             "Не получилось открыть страницу: ${e.message}"
         }
@@ -1501,13 +1534,14 @@ class TelegramBot(
                 tk, owner,
                 "Пересылай мне песни, я сохраню их на телефон.\n\n" +
                     "/status: что делаю сейчас\n/count: сколько песен на телефоне\n" +
-                    "/last: последние принятые\n/find название: найти песню\n/ping: проверка связи\n/memory: что я о тебе помню\n/forget: забыть всё, что помню\n/guests: кому разрешено писать мне\n/invite: ссылка для друга\n/task описание: поручить задачу агенту-программисту\n/accept: принять правки агента\n/game описание: сделать игру (агент проверит её и соберёт APK)\n/test: проверить мастерскую и отправку файлов\n/anime: избранное и история аниме\n/anime add название: добавить в «Хочу посмотреть»\n/anime want: что в списке «Хочу посмотреть»",
+                    "/last: последние принятые\n/find название: найти песню\n/ping: проверка связи\n/memory: что я о тебе помню\n/forget: забыть всё, что помню\n/guests: кому разрешено писать мне\n/invite: ссылка для друга\n/task описание: поручить задачу агенту-программисту\n/accept: принять правки агента\n/game описание: сделать игру (агент проверит её и соберёт APK)\n/test: проверить мастерскую и отправку файлов\n/research тема: изучить в интернете и дать ссылки на источники\n/anime: избранное и история аниме\n/anime add название: добавить в «Хочу посмотреть»\n/anime want: что в списке «Хочу посмотреть»",
             )
             "/task" -> send(tk, owner, startTask(tk, owner, arg).let { if (it.startsWith("Агент взялся")) "Агент взялся за дело, отчёт придёт сам." else it })
             "/accept" -> send(tk, owner, acceptTask(arg))
             "/game" -> send(tk, owner, startGame(tk, owner, arg).let { if (it.startsWith("Игра «") || it.startsWith("Сложная игра")) "Взялась за игру: напишу, проверю и соберу APK. Простая займёт 5–25 минут, сложная до часа. Пришлю сама." else it })
             "/test" -> { send(tk, owner, "Проверяю мастерскую и отправку файлов, пришлю по шагам."); selfTest(tk, owner) }
             "/anime" -> send(tk, owner, animeCmd(arg))
+            "/research", "/изучи" -> if (arg.isBlank()) send(tk, owner, "Напиши так: /research вопрос или тема") else chat(tk, owner, "Изучи подробно (несколько источников, Википедия, если уместно) и ответь со списком ссылок на источники: $arg")
             "/ping" -> send(tk, owner, "На связи ✓")
             "/invite" -> {
                 val code = makeInvite()
