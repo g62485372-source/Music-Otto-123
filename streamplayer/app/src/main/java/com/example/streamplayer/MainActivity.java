@@ -14,6 +14,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.content.pm.ActivityInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebChromeClient;
@@ -57,6 +61,72 @@ public class MainActivity extends Activity {
     private PlayerView playerView;
     private WebView webView;
     private ExoPlayer player;
+    private View customView;
+    private WebChromeClient.CustomViewCallback customCallback;
+    private FrameLayout fullscreenLayer;
+    private ViewGroup playerOldParent;
+    private int playerOldIndex;
+    private boolean playerFullscreen;
+
+    private void enterFullscreenLayer(View view) {
+        fullscreenLayer = new FrameLayout(this);
+        fullscreenLayer.setBackgroundColor(Color.BLACK);
+        fullscreenLayer.addView(view, new FrameLayout.LayoutParams(-1, -1));
+        ((ViewGroup) getWindow().getDecorView()).addView(fullscreenLayer, new FrameLayout.LayoutParams(-1, -1));
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        hideSystemBars();
+    }
+
+    private void exitFullscreenLayer(View view) {
+        if (fullscreenLayer != null) {
+            fullscreenLayer.removeView(view);
+            ((ViewGroup) getWindow().getDecorView()).removeView(fullscreenLayer);
+            fullscreenLayer = null;
+        }
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        showSystemBars();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void hideSystemBars() {
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void showSystemBars() {
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+    }
+
+    /** Полный экран для собственного плеера (кнопка в углу плеера). */
+    private void togglePlayerFullscreen(boolean on) {
+        if (on == playerFullscreen) return;
+        if (on) {
+            playerOldParent = (ViewGroup) playerView.getParent();
+            playerOldIndex = playerOldParent.indexOfChild(playerView);
+            playerOldParent.removeView(playerView);
+            fullscreenLayer = new FrameLayout(this);
+            fullscreenLayer.setBackgroundColor(Color.BLACK);
+            fullscreenLayer.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
+            ((ViewGroup) getWindow().getDecorView()).addView(fullscreenLayer, new FrameLayout.LayoutParams(-1, -1));
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            hideSystemBars();
+        } else {
+            fullscreenLayer.removeView(playerView);
+            ((ViewGroup) getWindow().getDecorView()).removeView(fullscreenLayer);
+            fullscreenLayer = null;
+            playerOldParent.addView(playerView, playerOldIndex);
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            showSystemBars();
+        }
+        playerFullscreen = on;
+    }
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -111,7 +181,25 @@ public class MainActivity extends Activity {
             settings.setSafeBrowsingEnabled(true);
         }
 
-        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback callback) {
+                // Видео на сайте просит весь экран.
+                if (customView != null) { callback.onCustomViewHidden(); return; }
+                customView = view;
+                customCallback = callback;
+                enterFullscreenLayer(view);
+            }
+
+            @Override
+            public void onHideCustomView() {
+                if (customView == null) return;
+                exitFullscreenLayer(customView);
+                customView = null;
+                if (customCallback != null) customCallback.onCustomViewHidden();
+                customCallback = null;
+            }
+        });
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
@@ -304,6 +392,7 @@ public class MainActivity extends Activity {
         if (player == null) {
             player = new ExoPlayer.Builder(this).build();
             playerView.setPlayer(player);
+            playerView.setFullscreenButtonClickListener(this::togglePlayerFullscreen);
             player.addListener(new Player.Listener() {
                 @Override
                 public void onPlaybackStateChanged(int playbackState) {
@@ -361,7 +450,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (webView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
+        if (customView != null) {
+            webView.getWebChromeClient().onHideCustomView();
+        } else if (playerFullscreen) {
+            togglePlayerFullscreen(false);
+        } else if (webView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
             webView.goBack();
         } else {
             super.onBackPressed();
