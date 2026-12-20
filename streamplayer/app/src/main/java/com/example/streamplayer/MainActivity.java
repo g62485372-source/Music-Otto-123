@@ -1,0 +1,391 @@
+package com.example.streamplayer;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.DownloadManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.URLUtil;
+import android.webkit.WebViewClient;
+import android.widget.ArrayAdapter;
+import android.widget.AutoCompleteTextView;
+import android.widget.Button;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.ui.PlayerView;
+
+import java.util.ArrayList;
+import java.util.Locale;
+
+public class MainActivity extends Activity {
+    private static final int REQUEST_PICK_VIDEO = 1001;
+    private static final int REQUEST_STORAGE_PERMISSION = 1002;
+
+    private String pendingDownloadUrl;
+    private String pendingDownloadUserAgent;
+    private String pendingDownloadDisposition;
+    private String pendingDownloadMime;
+
+    private AutoCompleteTextView urlInput;
+    private final ArrayList<String> recentUrls = new ArrayList<>();
+    private ArrayAdapter<String> recentAdapter;
+    private TextView statusText;
+    private TextView emptyHint;
+    private PlayerView playerView;
+    private WebView webView;
+    private ExoPlayer player;
+
+    @Override
+    protected void onCreate(@Nullable Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+
+        getWindow().setStatusBarColor(Color.rgb(11, 18, 32));
+        getWindow().setNavigationBarColor(Color.rgb(11, 18, 32));
+
+        urlInput = findViewById(R.id.url_input);
+        recentAdapter = new ArrayAdapter<>(this, android.R.layout.simple_dropdown_item_1line, recentUrls);
+        urlInput.setAdapter(recentAdapter);
+        urlInput.setThreshold(0);
+        urlInput.setOnClickListener(v -> { if (!recentUrls.isEmpty()) urlInput.showDropDown(); });
+        statusText = findViewById(R.id.status_text);
+        emptyHint = findViewById(R.id.empty_hint);
+        playerView = findViewById(R.id.player_view);
+        webView = findViewById(R.id.web_view);
+
+        Button pasteButton = findViewById(R.id.paste_button);
+        Button openButton = findViewById(R.id.open_button);
+        Button downloadButton = findViewById(R.id.download_button);
+        Button fileButton = findViewById(R.id.file_button);
+
+        configureWebView();
+
+        pasteButton.setOnClickListener(v -> pasteFromClipboard());
+        openButton.setOnClickListener(v -> openEnteredUrl());
+        downloadButton.setOnClickListener(v -> downloadEnteredUrl());
+        fileButton.setOnClickListener(v -> pickLocalVideo());
+        urlInput.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
+                openEnteredUrl();
+                return true;
+            }
+            return false;
+        });
+    }
+
+    private void configureWebView() {
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setMediaPlaybackRequiresUserGesture(true);
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        settings.setSupportMultipleWindows(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            settings.setSafeBrowsingEnabled(true);
+        }
+
+        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                setStatus("Открываю страницу…");
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                setStatus("Страница открыта. Запусти видео на сайте, если оно не стартовало автоматически.");
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request.isForMainFrame()) {
+                    setStatus("Не удалось открыть страницу. Проверь ссылку и подключение к интернету.");
+                }
+            }
+        });
+
+        // Если сайт сам отдаёт файл (например, прямую ссылку «Скачать»), сохраняем только видео.
+        webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+            if (mimeType != null && mimeType.toLowerCase(Locale.ROOT).startsWith("video/")) {
+                requestDownload(url, userAgent, contentDisposition, mimeType);
+            } else {
+                Toast.makeText(this, "Сохранять можно только видеофайлы.", Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private void downloadEnteredUrl() {
+        String raw = urlInput.getText().toString().trim();
+        if (raw.isEmpty()) {
+            urlInput.setError("Вставь ссылку");
+            return;
+        }
+        String candidate = raw.matches("(?i)^https?://.*") ? raw : "https://" + raw;
+        Uri uri = Uri.parse(candidate);
+        if (uri.getHost() == null) {
+            urlInput.setError("Нужна корректная ссылка HTTP или HTTPS");
+            return;
+        }
+        hideKeyboard();
+        String lowerPath = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
+        if (lowerPath.endsWith(".m3u8") || lowerPath.endsWith(".mpd")) {
+            setStatus("Это потоковый плейлист, а не файл: его можно смотреть, но нельзя скачать одним файлом.");
+            return;
+        }
+        if (!isDirectMediaUrl(uri)) {
+            setStatus("Скачать можно только прямую ссылку на видеофайл (.mp4, .webm, .mkv…). Страницы сайтов скачать нельзя — их можно смотреть.");
+            return;
+        }
+        rememberUrl(uri.toString());
+        requestDownload(uri.toString(), null, null, null);
+    }
+
+    private void requestDownload(String url, String userAgent, String disposition, String mime) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            pendingDownloadUrl = url;
+            pendingDownloadUserAgent = userAgent;
+            pendingDownloadDisposition = disposition;
+            pendingDownloadMime = mime;
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQUEST_STORAGE_PERMISSION);
+            return;
+        }
+        startDownload(url, userAgent, disposition, mime);
+    }
+
+    private void startDownload(String url, String userAgent, String disposition, String mime) {
+        try {
+            String fileName = URLUtil.guessFileName(url, disposition, mime);
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+            request.setTitle(fileName);
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "Potok/" + fileName);
+            if (mime != null) request.setMimeType(mime);
+            if (userAgent != null) request.addRequestHeader("User-Agent", userAgent);
+            DownloadManager manager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            if (manager == null) {
+                setStatus("Загрузчик недоступен на этом устройстве.");
+                return;
+            }
+            manager.enqueue(request);
+            setStatus("Загрузка началась: " + fileName + ". Файл появится в Movies/Potok. Затем нажми «Открыть файл».");
+        } catch (Exception e) {
+            setStatus("Не удалось начать загрузку: " + e.getMessage());
+        }
+    }
+
+    private void pickLocalVideo() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("video/*");
+        startActivityForResult(intent, REQUEST_PICK_VIDEO);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_PICK_VIDEO && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            playDirectStream(data.getData().toString());
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_STORAGE_PERMISSION) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED && pendingDownloadUrl != null) {
+                startDownload(pendingDownloadUrl, pendingDownloadUserAgent, pendingDownloadDisposition, pendingDownloadMime);
+            } else {
+                setStatus("Без доступа к памяти скачать видео нельзя.");
+            }
+            pendingDownloadUrl = null;
+        }
+    }
+
+    private void pasteFromClipboard() {
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null || !clipboard.hasPrimaryClip()) {
+            Toast.makeText(this, "Буфер обмена пуст", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ClipData clip = clipboard.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) {
+            Toast.makeText(this, "Буфер обмена пуст", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        CharSequence value = clip.getItemAt(0).coerceToText(this);
+        if (value != null) {
+            urlInput.setText(value.toString().trim());
+            urlInput.setSelection(urlInput.getText().length());
+        }
+    }
+
+    private void openEnteredUrl() {
+        String raw = urlInput.getText().toString().trim();
+        if (raw.isEmpty()) {
+            urlInput.setError("Вставь ссылку");
+            return;
+        }
+
+        String candidate = raw;
+        if (!candidate.matches("(?i)^https?://.*")) {
+            candidate = "https://" + candidate;
+        }
+
+        Uri uri = Uri.parse(candidate);
+        String scheme = uri.getScheme();
+        if (uri.getHost() == null || scheme == null ||
+                !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) {
+            urlInput.setError("Нужна корректная ссылка HTTP или HTTPS");
+            return;
+        }
+
+        hideKeyboard();
+        String normalizedUrl = uri.toString();
+        rememberUrl(normalizedUrl);
+        if (isDirectMediaUrl(uri)) {
+            playDirectStream(normalizedUrl);
+        } else {
+            openWebPage(normalizedUrl);
+        }
+    }
+
+    private void rememberUrl(String url) {
+        recentUrls.remove(url);
+        recentUrls.add(0, url);
+        while (recentUrls.size() > 8) recentUrls.remove(recentUrls.size() - 1);
+        recentAdapter.notifyDataSetChanged();
+    }
+
+    private boolean isDirectMediaUrl(Uri uri) {
+        String path = uri.getPath();
+        if (path == null) return false;
+        String lowerPath = path.toLowerCase(Locale.ROOT);
+        return lowerPath.endsWith(".mp4") || lowerPath.endsWith(".m4v") ||
+                lowerPath.endsWith(".mov") || lowerPath.endsWith(".webm") ||
+                lowerPath.endsWith(".mkv") || lowerPath.endsWith(".3gp") ||
+                lowerPath.endsWith(".ts") || lowerPath.endsWith(".m3u8") ||
+                lowerPath.endsWith(".mpd");
+    }
+
+    private void playDirectStream(String url) {
+        webView.stopLoading();
+        webView.setVisibility(View.GONE);
+        emptyHint.setVisibility(View.GONE);
+        playerView.setVisibility(View.VISIBLE);
+
+        if (player == null) {
+            player = new ExoPlayer.Builder(this).build();
+            playerView.setPlayer(player);
+            player.addListener(new Player.Listener() {
+                @Override
+                public void onPlaybackStateChanged(int playbackState) {
+                    if (playbackState == Player.STATE_BUFFERING) {
+                        setStatus("Буферизация потока…");
+                    } else if (playbackState == Player.STATE_READY) {
+                        setStatus("Видео готово к просмотру");
+                    } else if (playbackState == Player.STATE_ENDED) {
+                        setStatus("Воспроизведение завершено");
+                    }
+                }
+
+                @Override
+                public void onPlayerError(@NonNull PlaybackException error) {
+                    setStatus("Не удалось воспроизвести поток (" + error.getErrorCodeName() + "). Проверь ссылку или ограничения источника.");
+                }
+            });
+        }
+
+        setStatus("Подключаю видеопоток…");
+        player.setMediaItem(MediaItem.fromUri(Uri.parse(url)));
+        player.prepare();
+        player.play();
+    }
+
+    private void openWebPage(String url) {
+        releasePlayer();
+        playerView.setVisibility(View.GONE);
+        emptyHint.setVisibility(View.GONE);
+        webView.setVisibility(View.VISIBLE);
+        setStatus("Открываю ссылку во встроенном браузере…");
+        webView.loadUrl(url);
+    }
+
+    private void releasePlayer() {
+        if (player != null) {
+            playerView.setPlayer(null);
+            player.release();
+            player = null;
+        }
+    }
+
+    private void hideKeyboard() {
+        View focused = getCurrentFocus();
+        if (focused != null) {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(focused.getWindowToken(), 0);
+            focused.clearFocus();
+        }
+    }
+
+    private void setStatus(String text) {
+        statusText.setText(text);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
+            webView.goBack();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        webView.onResume();
+    }
+
+    @Override
+    protected void onPause() {
+        webView.onPause();
+        if (player != null) player.pause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        releasePlayer();
+        webView.stopLoading();
+        webView.destroy();
+        super.onDestroy();
+    }
+}
