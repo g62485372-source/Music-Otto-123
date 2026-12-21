@@ -30,6 +30,64 @@
     };
   })();
 
+
+  // Звук через настоящий плеер Android (ExoPlayer): элемент <audio> остаётся только «пультом» для app.js.
+  (function () {
+    const N = window.OttoNative;
+    const a = document.getElementById('audio');
+    if (!N || !N.aSet || !a) return;
+    // Web Audio больше не нужен (звук идёт мимо страницы): app.js сам перейдёт в режим без графа.
+    const Dead = function () { throw new Error('native audio'); };
+    window.AudioContext = Dead; window.webkitAudioContext = Dead;
+    let src = '', paused = true, ended = false, ct = 0, du = NaN, vol = 1, rate = 1, keep = true, err = null;
+    let metaSent = false, lastCmd = 0, errSent = false, lastDur = 0, endedSent = false;
+    const fire = (n) => { try { a.dispatchEvent(new Event(n)); } catch (e) {} };
+    const def = (k, g, s) => Object.defineProperty(a, k, { configurable: true, get: g, set: s });
+    def('src', () => src, (v) => {
+      src = String(v || ''); ended = false; endedSent = false; ct = 0; du = NaN; err = null; errSent = false; metaSent = false; lastDur = 0; paused = true;
+      if (src) { N.aSet(new URL(src, location.href).href); } else { N.aStop(); }
+    });
+    a.getAttribute = function (n) { return n === 'src' ? (src || null) : Element.prototype.getAttribute.call(a, n); };
+    a.removeAttribute = function (n) { if (n === 'src') { src = ''; paused = true; N.aStop(); } else Element.prototype.removeAttribute.call(a, n); };
+    a.load = function () { if (!src) N.aStop(); };
+    a.play = function () {
+      if (!src) return Promise.reject(new Error('no src'));
+      lastCmd = Date.now(); paused = false; ended = false; endedSent = false; N.aPlay();
+      try { window.applyEq && window.applyEq(); } catch (e) {}
+      fire('play'); return Promise.resolve();
+    };
+    a.pause = function () { lastCmd = Date.now(); if (!paused) { paused = true; N.aPause(); fire('pause'); } else N.aPause(); };
+    def('paused', () => paused, () => {});
+    def('ended', () => ended, () => {});
+    def('currentTime', () => ct, (v) => { ct = Number(v) || 0; N.aSeek(ct * 1000); });
+    def('duration', () => du, () => {});
+    def('volume', () => vol, (v) => { vol = Math.max(0, Math.min(1, Number(v))); N.aVol(vol); });
+    const setRate = () => N.aRate(rate, keep);
+    def('playbackRate', () => rate, (v) => { rate = Number(v) || 1; setRate(); });
+    def('defaultPlaybackRate', () => rate, (v) => { rate = Number(v) || 1; setRate(); });
+    def('preservesPitch', () => keep, (v) => { keep = !!v; setRate(); });
+    def('readyState', () => (isFinite(du) ? 4 : 0), () => {});
+    def('error', () => err, () => {});
+    window.__eqHook = (l, m, h) => { try { N.aEq(l, m, h); } catch (e) {} };
+    function poll() {
+      let s;
+      try { s = String(N.aState()).split('|'); } catch (e) { return; }
+      if (!src || s.length < 6) return;
+      const pos = Number(s[0]) / 1000, dur = Number(s[1]) / 1000, pwr = s[2] === '1', end = s[4] === '1', er = s[5];
+      if (er && !errSent) { errSent = true; err = { code: 4, message: er }; paused = true; fire('error'); return; }
+      if (dur > 0 && dur !== lastDur) { lastDur = dur; du = dur; if (!metaSent) { metaSent = true; fire('loadedmetadata'); } fire('durationchange'); }
+      // пауза/воспроизведение по инициативе системы (звонок, наушники, другое приложение)
+      if (Date.now() - lastCmd > 800 && !end && pwr === paused) { paused = !pwr; fire(paused ? 'pause' : 'play'); }
+      if (end) {
+        if (!endedSent) { endedSent = true; ended = true; ct = isFinite(du) ? du : pos; paused = true; fire('timeupdate'); fire('ended'); }
+        return;
+      }
+      ct = pos; fire('timeupdate');
+    }
+    window.__aPoll = poll;
+    setInterval(poll, 500);
+  })();
+
 (function () {
   'use strict';
   document.documentElement.classList.add('android');

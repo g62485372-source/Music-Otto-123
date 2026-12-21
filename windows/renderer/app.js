@@ -1555,6 +1555,7 @@ function winSet(k, v) {
 }
 
 function applyEq() {
+  if (window.__eqHook) window.__eqHook(cget('eqBass'), cget('eqMid'), cget('eqTreble'));
   if (!eqNodes) return;
   eqNodes.low.gain.value = cget('eqBass');
   eqNodes.mid.gain.value = cget('eqMid');

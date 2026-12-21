@@ -116,6 +116,7 @@ class PlayerActivity : Activity() {
                 }
             }
             addJavascriptInterface(Bridge(), "OttoNative")
+            NativeAudio.onEvent = { js("window.__aPoll && __aPoll()") }
         }
         info = TextView(this).apply {
             setTextColor(Color.parseColor("#bbbbbb"))
@@ -199,6 +200,17 @@ class PlayerActivity : Activity() {
     // ───────── Мост из страницы ─────────
 
     inner class Bridge {
+        // Звук: настоящий плеер Android (NativeAudio), страница лишь управляет им.
+        @JavascriptInterface fun aSet(url: String) = NativeAudio.set(applicationContext, url)
+        @JavascriptInterface fun aPlay() = NativeAudio.play(applicationContext)
+        @JavascriptInterface fun aPause() = NativeAudio.pause()
+        @JavascriptInterface fun aStop() = NativeAudio.stop()
+        @JavascriptInterface fun aSeek(ms: Double) = NativeAudio.seek(ms.toLong())
+        @JavascriptInterface fun aVol(v: Double) = NativeAudio.volume(v.toFloat())
+        @JavascriptInterface fun aRate(r: Double, keepPitch: Boolean) = NativeAudio.rate(r.toFloat(), keepPitch)
+        @JavascriptInterface fun aEq(l: Double, m: Double, h: Double) = NativeAudio.eq(l.toFloat(), m.toFloat(), h.toFloat())
+        @JavascriptInterface fun aState(): String = NativeAudio.state()
+
         @JavascriptInterface
         fun now(json: String) {
             try {
@@ -423,6 +435,7 @@ class PlayerActivity : Activity() {
         try { unregisterReceiver(cmdReceiver) } catch (_: Exception) { /* уже снят */ }
         getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
         session?.release()
+        NativeAudio.onEvent = null
         web.removeJavascriptInterface("OttoNative")
         web.destroy()
         super.onDestroy()
