@@ -41,7 +41,12 @@ import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
 
+import android.webkit.WebResourceResponse;
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.InputStreamReader;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
@@ -61,6 +66,36 @@ public class MainActivity extends Activity {
     private PlayerView playerView;
     private WebView webView;
     private ExoPlayer player;
+    private volatile HashSet<String> blocked = new HashSet<>();
+    private int blockedCount = 0;
+
+    private static final String HIDE_ADS_JS = "(function(){var s=document.createElement('style');s.textContent="
+            + "'ins.adsbygoogle,.adsbygoogle,[id^=google_ads],iframe[src*=doubleclick],iframe[src*=googlesyndication],"
+            + ".ad-banner,.ads-banner,.advert,.advertisement,[class*=popup-ad],[id*=popup-ad],[class*=adblock],a[href*=\\\"/click?\\\"] img{display:none!important}';"
+            + "(document.head||document.documentElement).appendChild(s);})();";
+
+    private void loadBlocklist() {
+        new Thread(() -> {
+            HashSet<String> set = new HashSet<>(120000);
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(getAssets().open("blocklist.txt"), "UTF-8"))) {
+                String line;
+                while ((line = r.readLine()) != null) { line = line.trim(); if (!line.isEmpty()) set.add(line); }
+            } catch (Exception ignored) { }
+            blocked = set;
+        }).start();
+    }
+
+    private boolean isBlockedHost(String host) {
+        if (host == null) return false;
+        host = host.toLowerCase(Locale.ROOT);
+        HashSet<String> set = blocked;
+        while (true) {
+            if (set.contains(host)) return true;
+            int i = host.indexOf('.');
+            if (i < 0 || host.indexOf('.', i + 1) < 0) return false;
+            host = host.substring(i + 1);
+        }
+    }
     private View customView;
     private WebChromeClient.CustomViewCallback customCallback;
     private FrameLayout fullscreenLayer;
@@ -151,6 +186,7 @@ public class MainActivity extends Activity {
         Button downloadButton = findViewById(R.id.download_button);
         Button fileButton = findViewById(R.id.file_button);
 
+        loadBlocklist();
         configureWebView();
 
         pasteButton.setOnClickListener(v -> pasteFromClipboard());
@@ -208,7 +244,37 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                setStatus("Страница открыта. Запусти видео на сайте, если оно не стартовало автоматически.");
+                view.evaluateJavascript(HIDE_ADS_JS, null);
+                setStatus("Страница открыта. Заблокировано рекламы: " + blockedCount + ". Запусти видео на сайте, если оно не стартовало автоматически.");
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (isBlockedHost(request.getUrl().getHost())) {
+                    blockedCount++;
+                    return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+                }
+                return null;
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri u = request.getUrl();
+                String sch = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
+                if (!sch.equals("http") && !sch.equals("https")) { blockedCount++; return true; } // intent://, market:// и т.п.
+                if (isBlockedHost(u.getHost())) { blockedCount++; return true; }
+                // Переход на другой сайт без нажатия пользователя — это обычно рекламный редирект.
+                if (request.isRedirect() || !request.hasGesture()) {
+                    String cur = view.getUrl() == null ? null : Uri.parse(view.getUrl()).getHost();
+                    if (cur != null && u.getHost() != null && !sameSite(cur, u.getHost())) { blockedCount++; return true; }
+                }
+                return false;
+            }
+
+            private boolean sameSite(String a, String b) {
+                String[] x = a.split("\\."), y = b.split("\\.");
+                if (x.length < 2 || y.length < 2) return a.equals(b);
+                return x[x.length - 2].equals(y[y.length - 2]);
             }
 
             @Override
