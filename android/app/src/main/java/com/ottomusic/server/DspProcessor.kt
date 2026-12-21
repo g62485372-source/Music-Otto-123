@@ -22,6 +22,7 @@ import kotlin.math.tanh
 class DspProcessor : BaseAudioProcessor() {
     @Volatile private var gains = floatArrayOf(0f, 0f, 0f)
     @Volatile private var dirty = true
+    @Volatile private var limiter = true
     private var ch = 2
     private var sr = 44100
     private var isFloat = false
@@ -36,6 +37,8 @@ class DspProcessor : BaseAudioProcessor() {
     private val ring = FloatArray(4096)
     @Volatile private var wpos = 0
     @Volatile private var lastIn = 0L
+
+    fun setLimiter(on: Boolean) { limiter = on; dirty = true }
 
     fun setGains(low: Float, mid: Float, high: Float) {
         gains = floatArrayOf(low.coerceIn(-24f, 24f), mid.coerceIn(-24f, 24f), high.coerceIn(-24f, 24f))
@@ -86,11 +89,12 @@ class DspProcessor : BaseAudioProcessor() {
         shelf(2, g[2].toDouble(), 4000.0, true)
         // запас: чем сильнее подъём, тем тише общий уровень (иначе будет перегруз)
         val maxPos = max(0f, g.max())
-        pre = 10.0.pow(-(0.6 * maxPos) / 20.0)
+        pre = if (limiter) 10.0.pow(-(0.6 * maxPos) / 20.0) else 1.0
         dirty = false
     }
 
     private fun soft(x: Double): Double {
+        if (!limiter) return x.coerceIn(-1.0, 1.0)
         val t = 0.7
         val ax = abs(x)
         if (ax <= t) return x
@@ -137,11 +141,11 @@ class DspProcessor : BaseAudioProcessor() {
         out.flip()
     }
 
-    /** 256 значений 0..255 (как у AnalyserNode.getByteFrequencyData при fftSize=512). */
+    /** 1024 значения 0..255 (как у AnalyserNode.getByteFrequencyData при fftSize=2048). */
     fun spectrum(): ByteArray {
-        val res = ByteArray(256)
+        val res = ByteArray(1024)
         if (System.nanoTime() - lastIn > 400_000_000L) return res
-        val n = 512
+        val n = 2048
         val re = DoubleArray(n); val im = DoubleArray(n)
         val end = wpos
         for (i in 0 until n) {
@@ -149,7 +153,7 @@ class DspProcessor : BaseAudioProcessor() {
             re[i] = ring[(end - n + i) and 4095] * w
         }
         fft(re, im)
-        for (k in 0 until 256) {
+        for (k in 0 until 1024) {
             val m = sqrt(re[k] * re[k] + im[k] * im[k]) / n
             val db = 20 * log10(m + 1e-9)
             res[k] = ((db + 100.0) / 70.0 * 255.0).coerceIn(0.0, 255.0).toInt().toByte()

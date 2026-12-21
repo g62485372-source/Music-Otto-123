@@ -99,7 +99,7 @@ object NativeAudio {
     }
 
     /** Эквалайзер из настроек (бас, середина, верха в дБ) — работает в своём тракте DspProcessor. */
-    fun eq(low: Float, mid: Float, high: Float, k: Float) { dsp.setGains(low, mid, high) }
+    fun eq(low: Float, mid: Float, high: Float, limiter: Boolean) { dsp.setLimiter(limiter); dsp.setGains(low, mid, high) }
 
     fun spectrum(): String = android.util.Base64.encodeToString(dsp.spectrum(), android.util.Base64.NO_WRAP)
 }

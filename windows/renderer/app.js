@@ -1168,8 +1168,8 @@ function initAudioGraph() {
     const mk = (type, f, q) => { const n = actx.createBiquadFilter(); n.type = type; n.frequency.value = f; if (q) n.Q.value = q; return n; };
     eqNodes = { low: mk('lowshelf', 200), mid: mk('peaking', 1000, 0.9), high: mk('highshelf', 4000) };
     analyser = actx.createAnalyser();
-    analyser.fftSize = 512;
-    analyser.smoothingTimeConstant = spec.smooth;
+    analyser.fftSize = 2048;
+    analyser.smoothingTimeConstant = spec.smooth * 0.4;
     src.connect(eqNodes.low);
     eqNodes.low.connect(eqNodes.mid);
     eqNodes.mid.connect(eqNodes.high);
@@ -1197,15 +1197,26 @@ function resizeSpectrum() {
 }
 window.addEventListener('resize', resizeSpectrum);
 
-// Значение 0..1 для доли спектра frac (0 — басы, 1 — верха).
-function bandValue(frac, maxBin) {
+// Значение 0..1 для полосы от доли frac до fracEnd (0 — басы, 1 — верха). Полосы по логарифмической шкале частот, как слышит ухо.
+const SPEC_FMIN = 35, SPEC_FMAX = 15000;
+function bandValue(frac, fracEnd) {
   const n = freq.length;
-  const lo = Math.floor(Math.pow(frac, 1.7) * maxBin) + 1;
-  const hi = Math.max(lo + 1, Math.floor(Math.pow(Math.min(1, frac + 1 / spec.bars), 1.7) * maxBin) + 1);
+  const binHz = ((actx && actx.sampleRate) || 44100) / (n * 2);
+  const ratio = SPEC_FMAX / SPEC_FMIN;
+  const f0 = SPEC_FMIN * Math.pow(ratio, frac);
+  const f1 = SPEC_FMIN * Math.pow(ratio, Math.min(1, fracEnd));
+  const lo = f0 / binHz, hi = f1 / binHz;
   let m = 0;
-  for (let b = lo; b < hi && b < n; b++) if (freq[b] > m) m = freq[b];
-  return m / 255;
+  if (hi - lo < 1) { // узкая полоса (басы): плавно между соседними бинами
+    const c = (lo + hi) / 2, i = Math.floor(c), t = c - i;
+    m = (freq[Math.min(n - 1, i)] || 0) * (1 - t) + (freq[Math.min(n - 1, i + 1)] || 0) * t;
+  } else {
+    for (let b = Math.floor(lo); b <= Math.min(n - 1, Math.ceil(hi)); b++) if (freq[b] > m) m = freq[b];
+  }
+  m += Math.log2(f0 / 100) * 11; // в музыке верха тише: подтягиваем (~3 дБ на октаву)
+  return Math.max(0, Math.min(1, (m - 90) / 165));
 }
+let specAgc = 0.5; // «автогромкость» спектра: столбики одинаково живо двигаются и на тихой, и на громкой музыке
 
 // Рисует одну «половину» спектра от линии base: dir = 1 вверх, -1 вниз; k — доля высоты.
 function paintSpectrum(base, dir, k, tops, w, h, d) {
@@ -1288,16 +1299,22 @@ function drawSpectrum() {
   if (live) analyser.getByteFrequencyData(freq);
 
   const N = spec.bars;
-  const maxBin = Math.floor((freq ? freq.length : 256) * 0.72);
   const tops = new Float32Array(N);
-  for (let i = 0; i < N; i++) {
-    let target = 0.03;
-    if (live) {
+  const raw = new Float32Array(N);
+  let rawMax = 0;
+  if (live) {
+    for (let i = 0; i < N; i++) {
       // зеркальный вид: басы в центре, верха по краям
       const frac = spec.style === 'mirror' ? Math.abs((2 * i) / (N - 1) - 1) : i / N;
-      target = Math.max(0.03, bandValue(frac, maxBin) * (0.85 + frac * 0.5) * spec.gain);
+      raw[i] = bandValue(frac, frac + 1 / N);
+      if (raw[i] > rawMax) rawMax = raw[i];
     }
-    level[i] += (target - level[i]) * (target > level[i] ? 0.55 : 0.12);
+    specAgc = Math.max(0.5, rawMax, specAgc * 0.995);
+  }
+  const rel = 0.06 + (1 - spec.smooth) * 0.4;
+  for (let i = 0; i < N; i++) {
+    const target = live ? Math.max(0.03, Math.min(1, (raw[i] / specAgc) * 0.95 * spec.gain)) : 0.03;
+    level[i] += (target - level[i]) * (target > level[i] ? 0.75 : rel);
     tops[i] = Math.min(h * 0.8, Math.pow(level[i], 1.15) * h * 0.74 + 4 * d);
     peak[i] = Math.max(tops[i], peak[i] - h * 0.004);
   }
@@ -1497,6 +1514,7 @@ const CUSTOM = [
       ['flat', 'Ровно', { eqBass: 0, eqMid: 0, eqTreble: 0 }], ['bass', 'Бас', { eqBass: 7, eqMid: -1, eqTreble: 1 }],
       ['vocal', 'Вокал', { eqBass: -2, eqMid: 4, eqTreble: 2 }], ['bright', 'Чётко', { eqBass: -1, eqMid: 1, eqTreble: 6 }]] },
     { id: 'eqPower', type: 'seg', label: 'Сила эквалайзера', def: 'low', options: [['low', 'Низкая'], ['mid', 'Средняя'], ['high', 'Высокая'], ['max', 'Максимум']] },
+    { id: 'eqLimiter', type: 'toggle', label: 'Защита от перегруза (на телефоне)', def: true },
     { id: 'eqBass', type: 'range', label: 'Басы', min: -12, max: 12, step: 1, def: 0, unit: ' дБ' },
     { id: 'eqMid', type: 'range', label: 'Середина', min: -12, max: 12, step: 1, def: 0, unit: ' дБ' },
     { id: 'eqTreble', type: 'range', label: 'Верха', min: -12, max: 12, step: 1, def: 0, unit: ' дБ' },
@@ -1557,7 +1575,7 @@ function winSet(k, v) {
 
 function applyEq() {
   const k = { low: 1, mid: 1.6, high: 2.4, max: 3.5 }[cget('eqPower')] || 1;
-  if (window.__eqHook) window.__eqHook(cget('eqBass') * k, cget('eqMid') * k, cget('eqTreble') * k, k);
+  if (window.__eqHook) window.__eqHook(cget('eqBass') * k, cget('eqMid') * k, cget('eqTreble') * k, k, !!cget('eqLimiter'));
   if (!eqNodes) return;
   eqNodes.low.gain.value = cget('eqBass') * k;
   eqNodes.mid.gain.value = cget('eqMid') * k;
@@ -1627,7 +1645,7 @@ function applyCustom() {
   spec.outline = !!cget('specOutline');
   const sc = cget('specColor');
   spec.rgb = sc === 'accent' ? accentRgb : hexToRgb(sc);
-  if (analyser) analyser.smoothingTimeConstant = spec.smooth;
+  if (analyser) analyser.smoothingTimeConstant = spec.smooth * 0.4;
   applyEq();
 
   const speed = Number(cget('speed')) || 1;

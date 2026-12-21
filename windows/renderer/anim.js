@@ -160,8 +160,8 @@ function readBass() {
   if (!bassBuf.a || bassBuf.a.length !== analyser.frequencyBinCount) bassBuf.a = new Uint8Array(analyser.frequencyBinCount);
   analyser.getByteFrequencyData(bassBuf.a);
   let s = 0;
-  for (let i = 0; i < 6; i++) s += bassBuf.a[i];
-  const b = s / 6 / 255;
+  for (let i = 0; i < 10; i++) s += bassBuf.a[i];
+  const b = s / 10 / 255;
   bassNow = Math.max(b, bassNow * 0.88);
   return bassNow;
 }

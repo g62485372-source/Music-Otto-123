@@ -208,7 +208,7 @@ class PlayerActivity : Activity() {
         @JavascriptInterface fun aSeek(ms: Double) = NativeAudio.seek(ms.toLong())
         @JavascriptInterface fun aVol(v: Double) = NativeAudio.volume(v.toFloat())
         @JavascriptInterface fun aRate(r: Double, keepPitch: Boolean) = NativeAudio.rate(r.toFloat(), keepPitch)
-        @JavascriptInterface fun aEq(l: Double, m: Double, h: Double, k: Double) = NativeAudio.eq(l.toFloat(), m.toFloat(), h.toFloat(), k.toFloat())
+        @JavascriptInterface fun aEq(l: Double, m: Double, h: Double, k: Double, lim: Boolean) = NativeAudio.eq(l.toFloat(), m.toFloat(), h.toFloat(), lim)
         @JavascriptInterface fun aState(): String = NativeAudio.state()
         @JavascriptInterface fun aSpec(): String = NativeAudio.spectrum()
 

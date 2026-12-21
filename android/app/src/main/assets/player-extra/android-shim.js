@@ -39,13 +39,13 @@
     // «Web Audio» подменён пультом: эквалайзер и спектр считает сам телефон (DspProcessor), страница только рисует.
     const prm = (v) => ({ value: v });
     const mkNode = () => ({ connect(n) { return n; }, disconnect() {}, gain: prm(0), frequency: prm(0), Q: prm(1), detune: prm(0), type: '' });
-    const specCache = new Uint8Array(256), smoothed = new Float32Array(256);
+    const specCache = new Uint8Array(1024), smoothed = new Float32Array(1024);
     let lastSpec = 0;
     const pullSpec = () => {
       const now = performance.now();
       if (now - lastSpec < 28) return;
       lastSpec = now;
-      try { const b = atob(N.aSpec()); for (let i = 0; i < 256 && i < b.length; i++) specCache[i] = b.charCodeAt(i); } catch (e) {}
+      try { const b = atob(N.aSpec()); for (let i = 0; i < 1024 && i < b.length; i++) specCache[i] = b.charCodeAt(i); } catch (e) {}
     };
     const Fake = function () { this.state = 'running'; this.destination = {}; this.sampleRate = 44100; this.currentTime = 0; };
     Fake.prototype.resume = function () { return Promise.resolve(); };
@@ -56,11 +56,11 @@
     Fake.prototype.createGain = function () { return mkNode(); };
     Fake.prototype.createAnalyser = function () {
       const an = mkNode();
-      an.fftSize = 512; an.frequencyBinCount = 256; an.smoothingTimeConstant = 0.8;
+      an.fftSize = 2048; an.frequencyBinCount = 1024; an.smoothingTimeConstant = 0.8;
       an.getByteFrequencyData = function (arr) {
         pullSpec();
         const k = Math.min(0.97, Math.max(0, an.smoothingTimeConstant));
-        for (let i = 0; i < arr.length && i < 256; i++) { smoothed[i] = smoothed[i] * k + specCache[i] * (1 - k); arr[i] = smoothed[i]; }
+        for (let i = 0; i < arr.length && i < 1024; i++) { smoothed[i] = smoothed[i] * k + specCache[i] * (1 - k); arr[i] = smoothed[i]; }
       };
       an.getByteTimeDomainData = function (arr) { arr.fill(128); };
       return an;
@@ -95,7 +95,7 @@
     def('preservesPitch', () => keep, (v) => { keep = !!v; setRate(); });
     def('readyState', () => (isFinite(du) ? 4 : 0), () => {});
     def('error', () => err, () => {});
-    window.__eqHook = (l, m, h, k) => { try { N.aEq(l, m, h, k || 1); } catch (e) {} };
+    window.__eqHook = (l, m, h, k, lim) => { try { N.aEq(l, m, h, k || 1, lim !== false); } catch (e) {} };
     function poll() {
       let s;
       try { s = String(N.aState()).split('|'); } catch (e) { return; }
