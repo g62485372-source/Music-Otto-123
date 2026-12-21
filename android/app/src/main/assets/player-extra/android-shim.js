@@ -36,9 +36,36 @@
     const N = window.OttoNative;
     const a = document.getElementById('audio');
     if (!N || !N.aSet || !a) return;
-    // Web Audio больше не нужен (звук идёт мимо страницы): app.js сам перейдёт в режим без графа.
-    const Dead = function () { throw new Error('native audio'); };
-    window.AudioContext = Dead; window.webkitAudioContext = Dead;
+    // «Web Audio» подменён пультом: эквалайзер и спектр считает сам телефон (DspProcessor), страница только рисует.
+    const prm = (v) => ({ value: v });
+    const mkNode = () => ({ connect(n) { return n; }, disconnect() {}, gain: prm(0), frequency: prm(0), Q: prm(1), detune: prm(0), type: '' });
+    const specCache = new Uint8Array(256), smoothed = new Float32Array(256);
+    let lastSpec = 0;
+    const pullSpec = () => {
+      const now = performance.now();
+      if (now - lastSpec < 28) return;
+      lastSpec = now;
+      try { const b = atob(N.aSpec()); for (let i = 0; i < 256 && i < b.length; i++) specCache[i] = b.charCodeAt(i); } catch (e) {}
+    };
+    const Fake = function () { this.state = 'running'; this.destination = {}; this.sampleRate = 44100; this.currentTime = 0; };
+    Fake.prototype.resume = function () { return Promise.resolve(); };
+    Fake.prototype.suspend = function () { return Promise.resolve(); };
+    Fake.prototype.close = function () { return Promise.resolve(); };
+    Fake.prototype.createMediaElementSource = function () { return mkNode(); };
+    Fake.prototype.createBiquadFilter = function () { return mkNode(); };
+    Fake.prototype.createGain = function () { return mkNode(); };
+    Fake.prototype.createAnalyser = function () {
+      const an = mkNode();
+      an.fftSize = 512; an.frequencyBinCount = 256; an.smoothingTimeConstant = 0.8;
+      an.getByteFrequencyData = function (arr) {
+        pullSpec();
+        const k = Math.min(0.97, Math.max(0, an.smoothingTimeConstant));
+        for (let i = 0; i < arr.length && i < 256; i++) { smoothed[i] = smoothed[i] * k + specCache[i] * (1 - k); arr[i] = smoothed[i]; }
+      };
+      an.getByteTimeDomainData = function (arr) { arr.fill(128); };
+      return an;
+    };
+    window.AudioContext = Fake; window.webkitAudioContext = Fake;
     let src = '', paused = true, ended = false, ct = 0, du = NaN, vol = 1, rate = 1, keep = true, err = null;
     let metaSent = false, lastCmd = 0, errSent = false, lastDur = 0, endedSent = false;
     const fire = (n) => { try { a.dispatchEvent(new Event(n)); } catch (e) {} };

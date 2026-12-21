@@ -1,9 +1,6 @@
 package com.ottomusic.server
 
 import android.content.Context
-import android.media.audiofx.BassBoost
-import android.media.audiofx.Equalizer
-import android.media.audiofx.LoudnessEnhancer
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
@@ -12,17 +9,16 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 
 /** Настоящий плеер Android для звука на телефоне: не хрипит в фоне, держит звук при сворачивании. */
 object NativeAudio {
     private val main = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
-    private var eq: Equalizer? = null
-    private var bass: BassBoost? = null
-    private var loud: LoudnessEnhancer? = null
-    private var power = 1f
-    private var gains = floatArrayOf(0f, 0f, 0f)
+    private val dsp = DspProcessor()
     @Volatile private var snap = "0|0|0|1|0|"
     @Volatile var onEvent: (() -> Unit)? = null
     private var err = ""
@@ -40,7 +36,15 @@ object NativeAudio {
 
     private fun p(ctx: Context): ExoPlayer {
         player?.let { return it }
-        val pl = ExoPlayer.Builder(ctx.applicationContext)
+        val rf = object : DefaultRenderersFactory(ctx.applicationContext) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+                DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(dsp))
+                    .build()
+        }
+        val pl = ExoPlayer.Builder(ctx.applicationContext, rf)
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true
             )
@@ -52,12 +56,10 @@ object NativeAudio {
             override fun onIsPlayingChanged(isPlaying: Boolean) { publish(); onEvent?.invoke() }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { publish(); onEvent?.invoke() }
             override fun onPlayerError(e: PlaybackException) { err = "${e.errorCodeName}"; publish(); onEvent?.invoke() }
-            override fun onAudioSessionIdChanged(audioSessionId: Int) { rebuildEq(audioSessionId) }
         })
         pl.volume = vol
         pl.playbackParameters = PlaybackParameters(rateV, if (keepV) 1f else rateV)
         player = pl
-        rebuildEq(pl.audioSessionId)
         if (!ticking) { ticking = true; main.postDelayed(tick, 250) }
         return pl
     }
@@ -96,53 +98,8 @@ object NativeAudio {
         player?.playbackParameters = PlaybackParameters(r, if (keepPitch) 1f else r)
     }
 
-    /** Эквалайзер из настроек (бас, середина, верха в дБ). */
-    fun eq(low: Float, mid: Float, high: Float, k: Float) = main.post {
-        gains = floatArrayOf(low, mid, high)
-        power = k
-        applyEq()
-    }
+    /** Эквалайзер из настроек (бас, середина, верха в дБ) — работает в своём тракте DspProcessor. */
+    fun eq(low: Float, mid: Float, high: Float, k: Float) { dsp.setGains(low, mid, high) }
 
-    private fun rebuildEq(session: Int) {
-        try { eq?.release() } catch (_: Exception) { }
-        try { bass?.release() } catch (_: Exception) { }
-        try { loud?.release() } catch (_: Exception) { }
-        eq = null; bass = null; loud = null
-        if (session == C.AUDIO_SESSION_ID_UNSET || session == 0) return
-        try { eq = Equalizer(0, session.toInt()) } catch (_: Exception) { eq = null }
-        try { bass = BassBoost(0, session.toInt()) } catch (_: Exception) { bass = null }
-        try { loud = LoudnessEnhancer(session.toInt()) } catch (_: Exception) { loud = null }
-        applyEq()
-    }
-
-    private fun applyEq() {
-        // Сверх системного эквалайзера: усиление баса и общая громкость (только при силе выше «низкой»)
-        try {
-            val strong = power > 1.05f
-            bass?.let {
-                val st = if (strong) (gains[0] / 42f * 1000f).coerceIn(0f, 1000f).toInt() else 0
-                if (it.strengthSupported) it.setStrength(st.toShort())
-                it.enabled = st > 0
-            }
-            loud?.let {
-                val any = gains.any { g -> Math.abs(g) > 0.05f }
-                val mb = if (strong && any) (if (power >= 3f) 600 else if (power >= 2f) 400 else 200) else 0
-                it.setTargetGain(mb)
-                it.enabled = mb > 0
-            }
-        } catch (_: Exception) { }
-        val e = eq ?: return
-        try {
-            val on = gains.any { Math.abs(it) > 0.05f }
-            e.enabled = on
-            if (!on) return
-            val lo = e.bandLevelRange[0].toInt()
-            val hi = e.bandLevelRange[1].toInt()
-            for (b in 0 until e.numberOfBands) {
-                val hz = e.getCenterFreq(b.toShort()) / 1000
-                val g = when { hz < 250 -> gains[0]; hz < 3000 -> gains[1]; else -> gains[2] }
-                e.setBandLevel(b.toShort(), (g * 100).toInt().coerceIn(lo, hi).toShort())
-            }
-        } catch (_: Exception) { }
-    }
+    fun spectrum(): String = android.util.Base64.encodeToString(dsp.spectrum(), android.util.Base64.NO_WRAP)
 }

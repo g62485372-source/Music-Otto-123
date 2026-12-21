@@ -210,6 +210,7 @@ class PlayerActivity : Activity() {
         @JavascriptInterface fun aRate(r: Double, keepPitch: Boolean) = NativeAudio.rate(r.toFloat(), keepPitch)
         @JavascriptInterface fun aEq(l: Double, m: Double, h: Double, k: Double) = NativeAudio.eq(l.toFloat(), m.toFloat(), h.toFloat(), k.toFloat())
         @JavascriptInterface fun aState(): String = NativeAudio.state()
+        @JavascriptInterface fun aSpec(): String = NativeAudio.spectrum()
 
         @JavascriptInterface
         fun now(json: String) {
