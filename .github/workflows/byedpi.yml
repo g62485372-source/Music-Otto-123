@@ -1,0 +1,36 @@
+name: ByeDPI APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/byedpi.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Get ByeDPIAndroid source (GPL-3.0, dovecoteescapee)
+        run: git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/dovecoteescapee/ByeDPIAndroid src
+
+      - name: Build debug APK
+        working-directory: src
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Publish to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(ls src/app/build/outputs/apk/debug/*.apk | head -1)
+          cp "$APK" ByeDPI.apk
+          gh release view byedpi-latest >/dev/null 2>&1 \
+            || gh release create byedpi-latest --title "ByeDPI APK" --notes "Сборка ByeDPI для Android (GPL-3.0, автор dovecoteescapee)."
+          gh release upload byedpi-latest ByeDPI.apk --clobber
