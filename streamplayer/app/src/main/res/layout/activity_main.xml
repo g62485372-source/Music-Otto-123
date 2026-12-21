@@ -124,7 +124,7 @@
             android:layout_marginEnd="4dp"
             android:layout_weight="1"
             android:background="@drawable/primary_button"
-            android:text="Выйти в интернет"
+            android:text="Браузер на весь экран"
             android:textAllCaps="false"
             android:textColor="@color/text_primary"
             android:textSize="14sp" />

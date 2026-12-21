@@ -185,6 +185,114 @@ public class MainActivity extends Activity {
         playerFullscreen = on;
     }
 
+
+    // ---------- Режим «Браузер на весь экран» ----------
+    private boolean browserMode;
+    private android.widget.LinearLayout browserLayer;
+    private android.widget.EditText browserUrl;
+    private ViewGroup webOldParent;
+    private int webOldIndex;
+    private final android.os.Handler urlTicker = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable urlTick = new Runnable() {
+        @Override public void run() {
+            if (!browserMode) return;
+            String u = webView.getUrl();
+            if (u != null && browserUrl != null && !browserUrl.hasFocus()) browserUrl.setText(u);
+            urlTicker.postDelayed(this, 700);
+        }
+    };
+
+    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
+
+    private android.widget.Button barButton(String text, View.OnClickListener l) {
+        android.widget.Button b = new android.widget.Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(18);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(dp(12), 0, dp(12), 0);
+        b.setBackgroundResource(R.drawable.secondary_button);
+        android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(-2, dp(44));
+        lp.setMargins(dp(3), 0, dp(3), 0);
+        b.setLayoutParams(lp);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private String textToUrl(String t) {
+        t = t.trim();
+        if (t.isEmpty()) return null;
+        if (t.contains(" ") || (!t.contains(".") && !t.contains("://") && !t.startsWith("localhost")))
+            return "https://duckduckgo.com/?q=" + Uri.encode(t);
+        if (!t.contains("://")) t = "https://" + t;
+        return t;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void enterBrowser(String url) {
+        releasePlayer();
+        playerView.setVisibility(View.GONE);
+        emptyHint.setVisibility(View.GONE);
+        if (!browserMode) {
+            webOldParent = (ViewGroup) webView.getParent();
+            webOldIndex = webOldParent.indexOfChild(webView);
+            webOldParent.removeView(webView);
+            browserLayer = new android.widget.LinearLayout(this);
+            browserLayer.setOrientation(android.widget.LinearLayout.VERTICAL);
+            browserLayer.setBackgroundColor(Color.rgb(11, 18, 32));
+            browserLayer.setOnApplyWindowInsetsListener((v, ins) -> {
+                v.setPadding(0, ins.getSystemWindowInsetTop(), 0, ins.getSystemWindowInsetBottom());
+                return ins;
+            });
+            android.widget.LinearLayout bar = new android.widget.LinearLayout(this);
+            bar.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+            bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            bar.setPadding(dp(6), dp(6), dp(6), dp(6));
+            bar.addView(barButton("‹", v -> { if (webView.canGoBack()) webView.goBack(); }));
+            browserUrl = new android.widget.EditText(this);
+            browserUrl.setSingleLine(true);
+            browserUrl.setBackgroundResource(R.drawable.input_background);
+            browserUrl.setHint("Адрес или что найти");
+            browserUrl.setHintTextColor(Color.parseColor("#718096"));
+            browserUrl.setTextColor(Color.WHITE);
+            browserUrl.setTextSize(14);
+            browserUrl.setPadding(dp(12), 0, dp(12), 0);
+            browserUrl.setImeOptions(EditorInfo.IME_ACTION_GO);
+            browserUrl.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+            browserUrl.setOnFocusChangeListener((v, f) -> { if (f) browserUrl.selectAll(); });
+            browserUrl.setOnEditorActionListener((v, a, e) -> {
+                String u = textToUrl(browserUrl.getText().toString());
+                if (u != null) { hideKeyboard(); loadPage(u); }
+                return true;
+            });
+            bar.addView(browserUrl, new android.widget.LinearLayout.LayoutParams(0, dp(44), 1f));
+            bar.addView(barButton("⟳", v -> webView.reload()));
+            bar.addView(barButton("✕", v -> exitBrowser()));
+            browserLayer.addView(bar, new android.widget.LinearLayout.LayoutParams(-1, -2));
+            browserLayer.addView(webView, new android.widget.LinearLayout.LayoutParams(-1, 0, 1f));
+            ((ViewGroup) getWindow().getDecorView()).addView(browserLayer, new FrameLayout.LayoutParams(-1, -1));
+            browserLayer.requestApplyInsets();
+            browserMode = true;
+            urlTicker.post(urlTick);
+        }
+        webView.setVisibility(View.VISIBLE);
+        loadPage(url);
+    }
+
+    private void exitBrowser() {
+        if (!browserMode) return;
+        hideKeyboard();
+        browserMode = false;
+        urlTicker.removeCallbacks(urlTick);
+        browserLayer.removeView(webView);
+        ((ViewGroup) getWindow().getDecorView()).removeView(browserLayer);
+        browserLayer = null;
+        webOldParent.addView(webView, webOldIndex);
+        setStatus("Браузер закрыт.");
+    }
+
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -214,7 +322,7 @@ public class MainActivity extends Activity {
         wipeBrowsingData();
         Button webButton = findViewById(R.id.web_button);
         Button privateButton = findViewById(R.id.private_button);
-        webButton.setOnClickListener(v -> { hideKeyboard(); openWebPage("https://duckduckgo.com/"); });
+        webButton.setOnClickListener(v -> { hideKeyboard(); enterBrowser("https://duckduckgo.com/"); });
         privateButton.setOnClickListener(v -> {
             privateMode = !privateMode;
             privateButton.setText(privateMode ? "Приватный режим: вкл" : "Приватный режим: выкл");
@@ -558,6 +666,8 @@ public class MainActivity extends Activity {
             webView.getWebChromeClient().onHideCustomView();
         } else if (playerFullscreen) {
             togglePlayerFullscreen(false);
+        } else if (browserMode) {
+            if (webView.canGoBack()) webView.goBack(); else exitBrowser();
         } else if (webView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
             webView.goBack();
         } else {
