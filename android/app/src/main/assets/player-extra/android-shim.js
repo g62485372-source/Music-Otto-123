@@ -68,7 +68,7 @@
     def('preservesPitch', () => keep, (v) => { keep = !!v; setRate(); });
     def('readyState', () => (isFinite(du) ? 4 : 0), () => {});
     def('error', () => err, () => {});
-    window.__eqHook = (l, m, h) => { try { N.aEq(l, m, h); } catch (e) {} };
+    window.__eqHook = (l, m, h, k) => { try { N.aEq(l, m, h, k || 1); } catch (e) {} };
     function poll() {
       let s;
       try { s = String(N.aState()).split('|'); } catch (e) { return; }

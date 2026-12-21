@@ -1,7 +1,9 @@
 package com.ottomusic.server
 
 import android.content.Context
+import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
@@ -17,6 +19,9 @@ object NativeAudio {
     private val main = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
     private var eq: Equalizer? = null
+    private var bass: BassBoost? = null
+    private var loud: LoudnessEnhancer? = null
+    private var power = 1f
     private var gains = floatArrayOf(0f, 0f, 0f)
     @Volatile private var snap = "0|0|0|1|0|"
     @Volatile var onEvent: (() -> Unit)? = null
@@ -92,19 +97,40 @@ object NativeAudio {
     }
 
     /** Эквалайзер из настроек (бас, середина, верха в дБ). */
-    fun eq(low: Float, mid: Float, high: Float) = main.post {
+    fun eq(low: Float, mid: Float, high: Float, k: Float) = main.post {
         gains = floatArrayOf(low, mid, high)
+        power = k
         applyEq()
     }
 
     private fun rebuildEq(session: Int) {
         try { eq?.release() } catch (_: Exception) { }
-        eq = null
+        try { bass?.release() } catch (_: Exception) { }
+        try { loud?.release() } catch (_: Exception) { }
+        eq = null; bass = null; loud = null
         if (session == C.AUDIO_SESSION_ID_UNSET || session == 0) return
-        try { eq = Equalizer(0, session.toInt()); applyEq() } catch (_: Exception) { eq = null }
+        try { eq = Equalizer(0, session.toInt()) } catch (_: Exception) { eq = null }
+        try { bass = BassBoost(0, session.toInt()) } catch (_: Exception) { bass = null }
+        try { loud = LoudnessEnhancer(session.toInt()) } catch (_: Exception) { loud = null }
+        applyEq()
     }
 
     private fun applyEq() {
+        // Сверх системного эквалайзера: усиление баса и общая громкость (только при силе выше «низкой»)
+        try {
+            val strong = power > 1.05f
+            bass?.let {
+                val st = if (strong) (gains[0] / 42f * 1000f).coerceIn(0f, 1000f).toInt() else 0
+                if (it.strengthSupported) it.setStrength(st.toShort())
+                it.enabled = st > 0
+            }
+            loud?.let {
+                val any = gains.any { g -> Math.abs(g) > 0.05f }
+                val mb = if (strong && any) (if (power >= 3f) 600 else if (power >= 2f) 400 else 200) else 0
+                it.setTargetGain(mb)
+                it.enabled = mb > 0
+            }
+        } catch (_: Exception) { }
         val e = eq ?: return
         try {
             val on = gains.any { Math.abs(it) > 0.05f }
