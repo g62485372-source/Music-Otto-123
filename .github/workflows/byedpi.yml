@@ -28,9 +28,10 @@ jobs:
       - name: Publish to Releases
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           APK=$(ls src/app/build/outputs/apk/debug/*.apk | head -1)
           cp "$APK" ByeDPI.apk
-          gh release view byedpi-latest >/dev/null 2>&1 \
+          cd "$GITHUB_WORKSPACE"; gh release view byedpi-latest >/dev/null 2>&1 \
             || gh release create byedpi-latest --title "ByeDPI APK" --notes "Сборка ByeDPI для Android (GPL-3.0, автор dovecoteescapee)."
           gh release upload byedpi-latest ByeDPI.apk --clobber
