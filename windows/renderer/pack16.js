@@ -122,11 +122,28 @@
   }
 
   // ---------- дубликаты ----------
-  const norm = (s) => String(s || '').toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/\b(feat|ft)\.?\b.*$/, ' ').replace(/[^\p{L}\p{N}]+/gu, '');
+  const NOISE = /\b(official|officially|audio|video|music video|lyrics?|lyric video|hq|hd|4k|remastered|remaster|mv|clip|full|version|original mix|премьера|клип|текст|слова|аудио|официальный|официальное)\b/g;
+  const norm = (s) => String(s || '').toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(NOISE, ' ').replace(/\b(feat|ft)\.?\b.*$/, ' ').replace(/[^\p{L}\p{N}]+/gu, '');
+  // название без «Исполнитель - » в начале (на SoundCloud и из Telegram так часто пишут)
+  function cleanTitle(r) {
+    const raw = String(r.title || '').replace(/\.(mp3|m4a|ogg|flac|wav|opus|aac)$/i, '');
+    const parts = raw.split(/\s+[-–—|:]\s+/);
+    const a = norm(r.artist);
+    if (parts.length >= 2) {
+      const p0 = norm(parts[0]), rest = norm(parts.slice(1).join(' '));
+      const pl = norm(parts[parts.length - 1]);
+      if (p0 && rest && (!a || a.includes(p0) || p0.includes(a) || true)) {
+        if (a && (a.includes(p0) || p0.includes(a))) return rest;
+        if (a && (a.includes(pl) || pl.includes(a))) return norm(parts.slice(0, -1).join(' '));
+        return rest; // «Исполнитель - Песня» без совпадения с полем артиста
+      }
+    }
+    return norm(raw);
+  }
   function findDups() {
     const recs = Object.values(lib.tracks).filter((r) => r.status === 'visible');
     const used = new Set(), groups = [];
-    const by = (fn) => {
+    const by = (fn, tol) => {
       const m = new Map();
       for (const r of recs) { if (used.has(r.key)) continue; const k = fn(r); if (k) (m.get(k) || m.set(k, []).get(k)).push(r); }
       for (const g of m.values()) {
@@ -135,12 +152,14 @@
         // в одну группу — только песни, близкие по длине (до 6 сек)
         let cur = [g[0]];
         const flush = () => { if (cur.length > 1) { groups.push(cur); cur.forEach((x) => used.add(x.key)); } };
-        for (let i = 1; i < g.length; i++) { if (Math.abs(g[i].duration - cur[cur.length - 1].duration) <= 6000) cur.push(g[i]); else { flush(); cur = [g[i]]; } }
+        for (let i = 1; i < g.length; i++) { if (Math.abs(g[i].duration - cur[cur.length - 1].duration) <= tol) cur.push(g[i]); else { flush(); cur = [g[i]]; } }
         flush();
       }
     };
-    by((r) => (r.size && r.duration ? `s${r.size}|${Math.round(r.duration / 1000)}` : ''));
-    by((r) => { const t = norm(r.title), a = norm(r.artist); return t && a ? `${a}|${t}` : ''; });
+    by((r) => (r.size && r.duration ? `s${r.size}|${Math.round(r.duration / 1000)}` : ''), 6000);
+    by((r) => { const t = cleanTitle(r), a = norm(r.artist); return t && a ? `${a}|${t}` : ''; }, 8000);
+    // по названию без исполнителя (разные подписи одной песни), длина почти одинаковая
+    by((r) => { const t = cleanTitle(r); return t.length >= 6 ? `t|${t}` : ''; }, 5000);
     return groups.map((g) => g.sort((a, b) => (b.local ? 1 : 0) - (a.local ? 1 : 0) || (b.size || 0) - (a.size || 0)));
   }
   const dups = mkDlg('dupDlg', 'Дубликаты');
