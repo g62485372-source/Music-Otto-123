@@ -1496,6 +1496,7 @@ const CUSTOM = [
     { id: '_eq', type: 'actions', label: 'Пресет', options: [
       ['flat', 'Ровно', { eqBass: 0, eqMid: 0, eqTreble: 0 }], ['bass', 'Бас', { eqBass: 7, eqMid: -1, eqTreble: 1 }],
       ['vocal', 'Вокал', { eqBass: -2, eqMid: 4, eqTreble: 2 }], ['bright', 'Чётко', { eqBass: -1, eqMid: 1, eqTreble: 6 }]] },
+    { id: 'eqPower', type: 'seg', label: 'Сила эквалайзера', def: 'low', options: [['low', 'Низкая'], ['mid', 'Средняя'], ['high', 'Высокая'], ['max', 'Максимум']] },
     { id: 'eqBass', type: 'range', label: 'Басы', min: -12, max: 12, step: 1, def: 0, unit: ' дБ' },
     { id: 'eqMid', type: 'range', label: 'Середина', min: -12, max: 12, step: 1, def: 0, unit: ' дБ' },
     { id: 'eqTreble', type: 'range', label: 'Верха', min: -12, max: 12, step: 1, def: 0, unit: ' дБ' },
@@ -1555,11 +1556,12 @@ function winSet(k, v) {
 }
 
 function applyEq() {
-  if (window.__eqHook) window.__eqHook(cget('eqBass'), cget('eqMid'), cget('eqTreble'));
+  const k = { low: 1, mid: 1.6, high: 2.4, max: 3.5 }[cget('eqPower')] || 1;
+  if (window.__eqHook) window.__eqHook(cget('eqBass') * k, cget('eqMid') * k, cget('eqTreble') * k);
   if (!eqNodes) return;
-  eqNodes.low.gain.value = cget('eqBass');
-  eqNodes.mid.gain.value = cget('eqMid');
-  eqNodes.high.gain.value = cget('eqTreble');
+  eqNodes.low.gain.value = cget('eqBass') * k;
+  eqNodes.mid.gain.value = cget('eqMid') * k;
+  eqNodes.high.gain.value = cget('eqTreble') * k;
 }
 
 function applyCustom() {
