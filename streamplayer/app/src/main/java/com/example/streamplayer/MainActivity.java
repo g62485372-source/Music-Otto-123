@@ -42,6 +42,8 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
 
 import android.webkit.WebResourceResponse;
+import android.webkit.CookieManager;
+import android.webkit.WebStorage;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.InputStreamReader;
@@ -68,6 +70,26 @@ public class MainActivity extends Activity {
     private ExoPlayer player;
     private volatile HashSet<String> blocked = new HashSet<>();
     private int blockedCount = 0;
+    private boolean privateMode = true;
+
+    /** Стереть всё, что сайты запомнили: куки, кэш, историю, хранилище. */
+    private void wipeBrowsingData() {
+        try {
+            CookieManager.getInstance().removeAllCookies(null);
+            CookieManager.getInstance().flush();
+            WebStorage.getInstance().deleteAllData();
+            webView.clearCache(true);
+            webView.clearHistory();
+            webView.clearFormData();
+        } catch (Exception ignored) { }
+    }
+
+    private void loadPage(String url) {
+        java.util.HashMap<String, String> h = new java.util.HashMap<>();
+        h.put("DNT", "1");
+        h.put("Sec-GPC", "1");
+        webView.loadUrl(url, h);
+    }
 
     private static final String HIDE_ADS_JS = "(function(){var s=document.createElement('style');s.textContent="
             + "'ins.adsbygoogle,.adsbygoogle,[id^=google_ads],iframe[src*=doubleclick],iframe[src*=googlesyndication],"
@@ -188,6 +210,17 @@ public class MainActivity extends Activity {
 
         loadBlocklist();
         configureWebView();
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
+        wipeBrowsingData();
+        Button webButton = findViewById(R.id.web_button);
+        Button privateButton = findViewById(R.id.private_button);
+        webButton.setOnClickListener(v -> { hideKeyboard(); openWebPage("https://duckduckgo.com/"); });
+        privateButton.setOnClickListener(v -> {
+            privateMode = !privateMode;
+            privateButton.setText(privateMode ? "Приватный режим: вкл" : "Приватный режим: выкл");
+            if (privateMode) wipeBrowsingData();
+            setStatus(privateMode ? "Приватный режим: куки, кэш и история стираются при закрытии приложения." : "Приватный режим выключен: сайты могут помнить тебя между запусками.");
+        });
 
         pasteButton.setOnClickListener(v -> pasteFromClipboard());
         openButton.setOnClickListener(v -> openEnteredUrl());
@@ -208,6 +241,7 @@ public class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(true);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        settings.setSaveFormData(false);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
@@ -410,7 +444,11 @@ public class MainActivity extends Activity {
 
         String candidate = raw;
         if (!candidate.matches("(?i)^https?://.*")) {
-            candidate = "https://" + candidate;
+            if (candidate.contains(" ") || !candidate.contains(".")) {
+                candidate = "https://duckduckgo.com/?q=" + Uri.encode(candidate);
+            } else {
+                candidate = "https://" + candidate;
+            }
         }
 
         Uri uri = Uri.parse(candidate);
@@ -490,7 +528,7 @@ public class MainActivity extends Activity {
         emptyHint.setVisibility(View.GONE);
         webView.setVisibility(View.VISIBLE);
         setStatus("Открываю ссылку во встроенном браузере…");
-        webView.loadUrl(url);
+        loadPage(url);
     }
 
     private void releasePlayer() {
@@ -542,6 +580,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (privateMode) wipeBrowsingData();
         releasePlayer();
         webView.stopLoading();
         webView.destroy();
